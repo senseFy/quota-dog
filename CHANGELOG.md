@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.21 (33) — 2026-12-03
+
+Improvement
+
 ## 1.0.18 (30) — 2026-11-22
 
 Share quota readings from all eight providers between your Mac and a paired iPhone or Android phone. Choose which accounts each device can view or refresh, including Cursor and Devin accounts that use the CLI on your Mac. Amp workspace credits have a separate permission.
