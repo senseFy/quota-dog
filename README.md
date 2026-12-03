@@ -261,7 +261,7 @@ Do not run `bump-version` separately first. The pipeline is driven by
 [releasekit](https://github.com/senseFy/releasekit) and [`release.toml`](release.toml).
 
 ```bash
-make release-macos MACOS_RELEASE_ARGS="--prepare-only"   # stop before pushing/publishing
+make release-macos-prepare   # stop before pushing/publishing
 make release-macos-resume MACOS_RELEASE_RUN=build/release/macos/<run>
 ```
 

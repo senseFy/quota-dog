@@ -119,7 +119,7 @@ releasekit run --dry-run --version 1.0.13 \
   --notes /path/to/notes.md --notes-language zh-CN --github
 
 # Commit/build/notarize/verify, then stop before pushing or publishing.
-make release-macos MACOS_RELEASE_ARGS="--prepare-only"
+make release-macos-prepare
 
 # Resume the exact saved version, notes, source and artifact.
 make release-macos-resume MACOS_RELEASE_RUN=build/release/macos/<run>
