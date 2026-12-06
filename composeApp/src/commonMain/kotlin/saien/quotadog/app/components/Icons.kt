@@ -18,10 +18,20 @@ import com.composables.icons.lucide.CircleAlert
 import com.composables.icons.lucide.Ellipsis
 import com.composables.icons.lucide.Gauge
 import com.composables.icons.lucide.GripVertical
+import com.composables.icons.lucide.Image
+import com.composables.icons.lucide.Info
+import com.composables.icons.lucide.Laptop
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Minus
+import com.composables.icons.lucide.MonitorSmartphone
+import com.composables.icons.lucide.Pause
+import com.composables.icons.lucide.Pencil
+import com.composables.icons.lucide.Play
 import com.composables.icons.lucide.Plus
+import com.composables.icons.lucide.QrCode
 import com.composables.icons.lucide.RefreshCw
+import com.composables.icons.lucide.Smartphone
+import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.X
 
 /**
@@ -112,4 +122,54 @@ fun QdSortAscendingIcon(modifier: Modifier = Modifier, size: Dp = 16.dp, tint: C
 @Composable
 fun QdSortDescendingIcon(modifier: Modifier = Modifier, size: Dp = 16.dp, tint: Color = Color.Black) {
     QdLucideIcon(Lucide.ArrowDownWideNarrow, modifier, size, tint)
+}
+
+@Composable
+fun QdDevicesIcon(modifier: Modifier = Modifier, size: Dp = 18.dp, tint: Color = Color.Black) {
+    QdLucideIcon(Lucide.MonitorSmartphone, modifier, size, tint)
+}
+
+@Composable
+fun QdSmartphoneIcon(modifier: Modifier = Modifier, size: Dp = 18.dp, tint: Color = Color.Black) {
+    QdLucideIcon(Lucide.Smartphone, modifier, size, tint)
+}
+
+@Composable
+fun QdLaptopIcon(modifier: Modifier = Modifier, size: Dp = 18.dp, tint: Color = Color.Black) {
+    QdLucideIcon(Lucide.Laptop, modifier, size, tint)
+}
+
+@Composable
+fun QdQrCodeIcon(modifier: Modifier = Modifier, size: Dp = 16.dp, tint: Color = Color.Black) {
+    QdLucideIcon(Lucide.QrCode, modifier, size, tint)
+}
+
+@Composable
+fun QdImageIcon(modifier: Modifier = Modifier, size: Dp = 16.dp, tint: Color = Color.Black) {
+    QdLucideIcon(Lucide.Image, modifier, size, tint)
+}
+
+@Composable
+fun QdPencilIcon(modifier: Modifier = Modifier, size: Dp = 15.dp, tint: Color = Color.Black) {
+    QdLucideIcon(Lucide.Pencil, modifier, size, tint)
+}
+
+@Composable
+fun QdTrashIcon(modifier: Modifier = Modifier, size: Dp = 15.dp, tint: Color = Color.Black) {
+    QdLucideIcon(Lucide.Trash2, modifier, size, tint)
+}
+
+@Composable
+fun QdInfoIcon(modifier: Modifier = Modifier, size: Dp = 15.dp, tint: Color = Color.Black) {
+    QdLucideIcon(Lucide.Info, modifier, size, tint)
+}
+
+@Composable
+fun QdPauseIcon(modifier: Modifier = Modifier, size: Dp = 15.dp, tint: Color = Color.Black) {
+    QdLucideIcon(Lucide.Pause, modifier, size, tint)
+}
+
+@Composable
+fun QdPlayIcon(modifier: Modifier = Modifier, size: Dp = 15.dp, tint: Color = Color.Black) {
+    QdLucideIcon(Lucide.Play, modifier, size, tint)
 }

@@ -44,3 +44,6 @@ expect fun sha256(input: ByteArray): ByteArray
 expect fun base64UrlNoPadding(input: ByteArray): String
 
 expect fun platformDebugLog(message: String)
+
+/** Human-readable name for this device used in end-to-end encrypted sync metadata. */
+expect fun defaultDeviceName(): String

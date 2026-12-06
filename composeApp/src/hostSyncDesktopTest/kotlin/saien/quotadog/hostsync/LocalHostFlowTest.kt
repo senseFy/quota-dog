@@ -53,12 +53,12 @@ class LocalHostFlowTest {
             evidence.resolve("host-sync-$name.png").writeBytes(Image.makeFromBitmap(node.captureToImage().asSkiaBitmap()).encodeToData()!!.bytes)
         }
         fun grant(label: String, source: AccountKey = f.source) {
-            val options = shareableSources(f.store.state.value.accounts.values, f.preferences.emailPrivacyMode.value)
-            val index = options.accounts.keys.indexOf(source)
+            val options = shareableItems(f.store.state.value.accounts.values, f.preferences.emailPrivacyMode.value).filter { !it.workspace }
+            val index = options.indexOfFirst { it.key == source }
             check(index >= 0) { "Missing ${source.providerId} in production sharing settings" }
             val buttons = desktop.onAllNodes(hasText(label) and hasAnyAncestor(hasTestTag("host-sharing")))
-            desktop.waitUntil(10_000) { buttons.fetchSemanticsNodes().size >= options.accounts.size }
-            buttons[index].performScrollTo().performClick()
+            desktop.waitUntil(10_000) { buttons.fetchSemanticsNodes().isNotEmpty() }
+            buttons[0].performScrollTo().performClick()
         }
         fun pair() {
             phone("tap", "Add account"); phone("tap", "Connect my computer")

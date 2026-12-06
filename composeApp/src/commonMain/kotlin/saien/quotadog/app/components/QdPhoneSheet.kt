@@ -22,6 +22,7 @@ internal fun QdPhoneSheet(
     closeLabel: String,
     onClose: () -> Unit,
     header: @Composable RowScope.() -> Unit,
+    overlay: @Composable BoxScope.() -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -58,6 +59,7 @@ internal fun QdPhoneSheet(
                     ) { content() }
                 }
             }
+            overlay()
         }
     }
 }

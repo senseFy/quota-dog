@@ -4,6 +4,16 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
+/** Semantic visual tone shared across badges, banners, status dots, and snackbars. */
+enum class QdTone { Neutral, Primary, Success, Warning, Danger }
+
+@Immutable
+data class QdToneColors(
+    val container: Color,
+    val content: Color,
+    val accent: Color,
+)
+
 /**
  * QuotaDog semantic color palette. Soft desaturated sage accent on near-neutral surfaces —
  * green is reserved for actions and quiet meter fills, not large washes.
@@ -36,13 +46,16 @@ data class QdColors(
     val textTertiary: Color,
     val textOnAccent: Color,
 
-    // Status - used both for text and bar fills.
+    // Status - used for text, pills, banners, and bar fills.
     val success: Color,
     val successSoft: Color,
     val warning: Color,
     val warningSoft: Color,
     val danger: Color,
+    val dangerHover: Color,
+    val dangerPressed: Color,
     val dangerSoft: Color,
+    val onDanger: Color,
 
     // Quiet healthy quota-bar fill (lower chroma than [primary]).
     val meter: Color,
@@ -56,7 +69,38 @@ data class QdColors(
     val devinAccent: Color,
     val droidAccent: Color,
     val ampAccent: Color,
-)
+) {
+    /** Resolves container/content/accent colors for a semantic [QdTone]. */
+    fun forTone(tone: QdTone): QdToneColors = when (tone) {
+        QdTone.Neutral -> QdToneColors(surfaceMuted, textSecondary, textTertiary)
+        QdTone.Primary -> QdToneColors(primaryMuted, primary, primary)
+        QdTone.Success -> QdToneColors(successSoft, success, success)
+        QdTone.Warning -> QdToneColors(warningSoft, warning, warning)
+        QdTone.Danger -> QdToneColors(dangerSoft, danger, danger)
+    }
+
+    /** Centralized quota bar fill color for a used/risk ratio in 0..1. */
+    fun quotaFill(riskRatio: Double?): Color = when {
+        riskRatio == null -> meter
+        riskRatio >= QUOTA_DANGER_THRESHOLD -> danger
+        riskRatio >= QUOTA_WARNING_THRESHOLD -> warning
+        else -> meter
+    }
+
+    /** Centralized numeric value text color for a used/risk ratio in 0..1. */
+    fun quotaValue(riskRatio: Double?, quiet: Boolean = false): Color = when {
+        riskRatio == null -> textSecondary
+        riskRatio >= QUOTA_DANGER_THRESHOLD -> danger
+        riskRatio >= QUOTA_WARNING_THRESHOLD -> warning
+        quiet -> textTertiary
+        else -> textPrimary
+    }
+
+    companion object {
+        const val QUOTA_WARNING_THRESHOLD = 0.70
+        const val QUOTA_DANGER_THRESHOLD = 0.90
+    }
+}
 
 internal val QdLightColors = QdColors(
     primary = Color(0xFF5A7D6C),
@@ -85,7 +129,10 @@ internal val QdLightColors = QdColors(
     warning = Color(0xFFB07A2E),
     warningSoft = Color(0xFFF7EFDF),
     danger = Color(0xFFB04A4A),
+    dangerHover = Color(0xFF9C3E3E),
+    dangerPressed = Color(0xFF853333),
     dangerSoft = Color(0xFFF5E4E4),
+    onDanger = Color(0xFFFFFFFF),
 
     meter = Color(0xFF8FA094),
 
@@ -126,7 +173,10 @@ internal val QdDarkColors = QdColors(
     warning = Color(0xFFC9A06A),
     warningSoft = Color(0xFF33291A),
     danger = Color(0xFFD08888),
+    dangerHover = Color(0xFFDC9898),
+    dangerPressed = Color(0xFFC07676),
     dangerSoft = Color(0xFF3A2222),
+    onDanger = Color(0xFF1A1010),
 
     meter = Color(0xFF6B7F72),
 

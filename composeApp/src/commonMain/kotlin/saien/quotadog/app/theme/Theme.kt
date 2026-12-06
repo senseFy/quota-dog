@@ -9,9 +9,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.Color
 
-/** Single entry point - `QdTheme.colors`, `QdTheme.spacing`, etc. */
+/** Single entry point - `QdTheme.colors`, `QdTheme.spacing`, `QdTheme.sizing`, `QdTheme.motion`, etc. */
 object QdTheme {
     val colors: QdColors
         @Composable @ReadOnlyComposable
@@ -29,6 +28,14 @@ object QdTheme {
         @Composable @ReadOnlyComposable
         get() = LocalQdSpacing.current
 
+    val sizing: QdSizing
+        @Composable @ReadOnlyComposable
+        get() = LocalQdSizing.current
+
+    val motion: QdMotion
+        @Composable @ReadOnlyComposable
+        get() = LocalQdMotion.current
+
     val elevation: QdElevation
         @Composable @ReadOnlyComposable
         get() = LocalQdElevation.current
@@ -36,7 +43,7 @@ object QdTheme {
 
 /**
  * Wrap the app once at the top level; everything beneath uses [QdTheme]. Internally still
- * configures M2 [MaterialTheme] so wrapped M2 widgets (TextField, Snackbar, AlertDialog)
+ * configures M2 [MaterialTheme] so wrapped M2 widgets (TextField, DropdownMenu, etc.)
  * pick up the same identity.
  */
 @Composable
@@ -63,7 +70,7 @@ fun QuotaDogTheme(
         onSecondary = qd.onPrimary,
         onBackground = qd.textPrimary,
         onSurface = qd.textPrimary,
-        onError = Color.White,
+        onError = qd.onDanger,
         isLight = !darkTheme,
     )
 
@@ -89,6 +96,8 @@ fun QuotaDogTheme(
         LocalQdTypography provides typo,
         LocalQdShapes provides shapes,
         LocalQdSpacing provides QdSpacing(),
+        LocalQdSizing provides QdSizing(),
+        LocalQdMotion provides QdMotion(),
         LocalQdElevation provides QdElevation(),
     ) {
         MaterialTheme(

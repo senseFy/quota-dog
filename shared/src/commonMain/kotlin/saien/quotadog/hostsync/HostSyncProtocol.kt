@@ -21,6 +21,7 @@ import saien.quotadog.sha256
 
 // Each build has one origin. A QR or stored pairing can never redirect credentials.
 val hostSyncStaging = hostSyncLabel == "Staging"
+internal val syncJson = Json { ignoreUnknownKeys = true; encodeDefaults = false }
 internal fun randomHex(bytes: Int) = secureRandomBytes(bytes).toHexString()
 internal fun digest(bytes: ByteArray) = sha256(bytes).toHexString()
 internal fun String.isHex(bytes: Int) = length == bytes * 2 && all { it in '0'..'9' || it in 'a'..'f' }
@@ -117,7 +118,7 @@ internal fun ProviderUsageSnapshot.reading(): DevinReading? {
     @Serializable @SerialName("result") class Result(val id: String, val status: RefreshStatus) : Msg
     @Serializable @SerialName("revoked") data object Revoked : Msg
     @Serializable @SerialName("ready-v2") data object Ready : Msg
-    @Serializable @SerialName("sources-v2") class Sources(val revision: Long, val entries: List<SharedSource>, val now: Long) : Msg
+    @Serializable @SerialName("sources-v2") class Sources(val revision: Long, val entries: List<SharedSource>, val now: Long, val deviceName: String? = null) : Msg
     @Serializable @SerialName("reading-v2") class Observation(val revision: Long, val ref: String, val value: QuotaReading, val now: Long) : Msg
 }
 @Serializable internal enum class RefreshStatus { Updated, Denied, Failed, Busy }
@@ -125,6 +126,8 @@ internal fun ProviderUsageSnapshot.reading(): DevinReading? {
 // 1.0.17 only understands the v1 envelope. This ref cannot be minted (refs are hex), and
 // revision -1 can never authorize a query. A v1 Mac replies Denied without contacting a provider.
 internal const val CAPABILITIES = "quotadog:sources-v2"
+// Negotiates optional E2EE device names and display labels without breaking older v2 peers.
+internal const val CAPABILITIES_META = "quotadog:meta-v1"
 
 internal expect class PlatformTls(server: Boolean, identity: DeviceIdentity, pin: ByteArray?) : AutoCloseable {
     fun receive(bytes: ByteArray)
@@ -156,7 +159,7 @@ internal class SecureChannel(server: Boolean, identity: DeviceIdentity, pin: Str
                 val n = ((buffered[pos + 2].toInt() and 255) shl 8) or (buffered[pos + 3].toInt() and 255)
                 require(n in 1..16_384)
                 if (buffered.size - pos - 4 < n) break
-                add(Json.decodeFromString<Msg>(buffered.decodeToString(pos + 4, pos + 4 + n, throwOnInvalidSequence = true)))
+                add(syncJson.decodeFromString<Msg>(buffered.decodeToString(pos + 4, pos + 4 + n, throwOnInvalidSequence = true)))
                 pos += 4 + n
             }
             buffered = buffered.copyOfRange(pos, buffered.size)
@@ -164,7 +167,7 @@ internal class SecureChannel(server: Boolean, identity: DeviceIdentity, pin: Str
     }
     fun send(msg: Msg) {
         check(peer != null)
-        val data = Json.encodeToString<Msg>(msg).encodeToByteArray()
+        val data = syncJson.encodeToString<Msg>(msg).encodeToByteArray()
         require(data.size in 1..16_384)
         tls.send(byteArrayOf(0, 0, (data.size ushr 8).toByte(), data.size.toByte()) + data)
         flush()

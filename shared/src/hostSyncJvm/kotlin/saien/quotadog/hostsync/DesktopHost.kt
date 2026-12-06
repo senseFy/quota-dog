@@ -8,7 +8,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import saien.quotadog.AccountKey
 import saien.quotadog.ProviderId
 import saien.quotadog.ProviderUsageSnapshot
@@ -18,9 +17,11 @@ import kotlin.time.TimeSource
 import kotlin.time.Duration.Companion.minutes
 
 data class PhoneGrant(val id: String, val grants: Map<AccountKey, GrantPermission>, val workspaceGrants: Map<AccountKey, GrantPermission>,
-    val cards: List<SharedCard>, val online: Boolean, val legacy: Boolean, val busyRefs: Set<String>, val clockConflict: Boolean)
+    val cards: List<SharedCard>, val online: Boolean, val legacy: Boolean, val busyRefs: Set<String>, val clockConflict: Boolean,
+    val deviceName: String? = null)
 data class HostState(val enabled: Boolean = false, val online: Boolean = false, val qr: String? = null,
-                     val digits: String? = null, val phones: List<PhoneGrant> = emptyList(), val saveFailed: Boolean = false)
+                     val digits: String? = null, val phones: List<PhoneGrant> = emptyList(), val saveFailed: Boolean = false,
+                     val policy: SharePolicy = SharePolicy())
 
 const val MAX_PAIRED_PHONES = 32 // Matches the relay's per-route verifier capacity.
 
@@ -49,19 +50,47 @@ private class Enrollment(val invite: Invite) {
 }
 
 /** Each paired device has two independent lists. Only local credentials can back outgoing grants. */
-class DesktopHost(private val client: HttpClient, private val identity: DeviceIdentity, private val vault: SyncVault,
-                  private val store: QuotaDogStore, private val onStoragePause: () -> Unit = {}) : AutoCloseable {
+class DesktopHost(
+    private val client: HttpClient,
+    private val identity: DeviceIdentity,
+    private val vault: SyncVault,
+    private val store: QuotaDogStore,
+    private val onStoragePause: () -> Unit = {},
+    private val unifiedPolicy: Boolean = false,
+    private val deviceNameProvider: (() -> String?)? = null,
+    private val labelProvider: ((AccountKey, Boolean) -> String?)? = null,
+) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     // A null entry keeps only the relay verifier until the relay confirms its removal.
-    private var trust = vault.read("phones")?.let { Json.decodeFromString<Map<String, Trust?>>(it) }.orEmpty().mapValues { it.value?.migrate() }
+    private var trust = vault.read("phones")?.let { syncJson.decodeFromString<Map<String, Trust?>>(it) }.orEmpty().mapValues { it.value?.migrate() }
+    private var policy = loadInitialPolicy()
     private var retryWrite: (() -> Unit)? = null
     private val channels = mutableMapOf<String, Channel>()
-    private var route = vault.read("route")?.let { Json.decodeFromString<Route>(it) }
+    private var route = vault.read("route")?.let { syncJson.decodeFromString<Route>(it) }
     private var socket: WebSocketSession? = null
     private var worker: Job? = null
     private var enrollment: Enrollment? = null
-    private val ui = MutableStateFlow(HostState())
+    private val ui = MutableStateFlow(HostState(policy = policy))
     val state = ui.asStateFlow()
+
+    private fun loadInitialPolicy(): SharePolicy {
+        vault.read("policy")?.let { raw ->
+            runCatching { syncJson.decodeFromString<SharePolicy>(raw) }.getOrNull()?.let { return it }
+        }
+        if (!unifiedPolicy) return SharePolicy(mode = ShareMode.Off)
+        val paired = trust.values.filterNotNull()
+        if (paired.isEmpty()) return SharePolicy(mode = ShareMode.All, access = Access.Refresh)
+        // Preserve least privilege for upgrades from per-device 1.0.21 grants instead of expanding scope.
+        val existingEntries = paired.flatMap { it.outgoing.entries }
+        if (existingEntries.isEmpty()) return SharePolicy(mode = ShareMode.Off, access = Access.Refresh)
+        val access = if (existingEntries.all { it.access == Access.View }) Access.View else Access.Refresh
+        return SharePolicy(
+            mode = ShareMode.Selected,
+            access = access,
+            selectedAccounts = existingEntries.filter { !it.workspace }.mapTo(mutableSetOf()) { it.key },
+            selectedWorkspaces = existingEntries.filter { it.workspace }.mapTo(mutableSetOf()) { it.key },
+        )
+    }
 
     init {
         publishPhones()
@@ -73,10 +102,25 @@ class DesktopHost(private val client: HttpClient, private val identity: DeviceId
         }
     }
 
+    fun updatePolicy(next: SharePolicy) { scope.launch {
+        if (!unifiedPolicy || next == policy) return@launch
+        if (!writeOrPause {
+            vault.write("policy", syncJson.encodeToString(next))
+            policy = next
+            ui.value = ui.value.copy(policy = next)
+        }) return@launch
+        validateSources()
+        channels.values.filter { it.syncing }.forEach { publish(it) }
+    } }
+
+    fun notifyMetadataChanged() { scope.launch {
+        channels.values.filter { it.syncing }.forEach { publish(it) }
+    } }
+
     private suspend fun validateSources() {
         for ((id, t) in trust) {
             val prior = t?.outgoing ?: continue
-            val current = prior.valid(store)
+            val current = if (unifiedPolicy) prior.reconcile(id, policy, store) else prior.valid(store)
             val latest = trust[id] ?: continue
             if (current !== prior && latest.outgoing === prior && !saveTrust(trust + (id to latest.copy(outgoing = current)))) return
         }
@@ -93,7 +137,7 @@ class DesktopHost(private val client: HttpClient, private val identity: DeviceId
         }
     }
     private fun saveTrust(next: Map<String, Trust?>) = writeOrPause {
-        vault.write("phones", Json.encodeToString(next))
+        vault.write("phones", syncJson.encodeToString(next))
         trust = next; publishPhones()
     }
     fun retrySave() { scope.launch {
@@ -105,7 +149,7 @@ class DesktopHost(private val client: HttpClient, private val identity: DeviceId
         val ch = channels.values.find { it.grant == id && it.syncing }
         PhoneGrant(id, it.outgoing.permissions(false), it.outgoing.permissions(true), it.incoming.cards,
             ch?.multi == true && ch.stream.receivedManifest && ui.value.online, ch != null && !ch.multi,
-            ch?.stream?.pending?.values?.toSet().orEmpty(), it.incoming.clockConflict)
+            ch?.stream?.pending?.values?.toSet().orEmpty(), it.incoming.clockConflict, it.incoming.deviceName)
     } }) }
 
     fun matchFor(id: String, snapshot: ProviderUsageSnapshot): String? = matchForPair(id, snapshot)
@@ -122,7 +166,7 @@ class DesktopHost(private val client: HttpClient, private val identity: DeviceId
                     validateSources()
                     if (retryWrite != null) break
                     val r = route ?: withTimeout(10_000) { client.newRoute() }
-                    if (route == null && !writeOrPause { vault.write("route", Json.encodeToString(r)); route = r }) break
+                    if (route == null && !writeOrPause { vault.write("route", syncJson.encodeToString(r)); route = r }) break
                     val ws = withTimeout(10_000) { client.connect(r.route, "host", r.token) }
                     ws.timeoutMillis = 15_000
                     ws.pingIntervalMillis = 60_000
@@ -260,6 +304,9 @@ class DesktopHost(private val client: HttpClient, private val identity: DeviceId
                             check(ch.syncing)
                             if (!ch.multi && msg.ref == CAPABILITIES && msg.revision == -1L && msg.id == "1") {
                                 ch.multi = true; ch.tls.send(Msg.Ready); publish(ch); publishPhones()
+                            } else if (ch.multi && msg.ref == CAPABILITIES_META && msg.revision == -1L && msg.id == "2") {
+                                ch.stream.checkSequence(msg); ch.stream.sendMetadata = true
+                                ch.tls.send(Msg.Result(msg.id, RefreshStatus.Updated)); publish(ch)
                             } else { ch.stream.checkSequence(msg); refresh(key, ch, msg) }
                         }
                         is Msg.Sources, is Msg.Observation -> {
@@ -281,7 +328,7 @@ class DesktopHost(private val client: HttpClient, private val identity: DeviceId
         } catch (e: Exception) { localFailure("host channel", e); drop(key); if (enrollment?.channel == key) endInvite() }
     }
 
-    private fun enroll(key: String, ch: Channel, msg: Msg) {
+    private suspend fun enroll(key: String, ch: Channel, msg: Msg) {
         val e = checkNotNull(enrollment)
         check(!e.deadline.hasPassedNow())
         when (msg) {
@@ -297,7 +344,8 @@ class DesktopHost(private val client: HttpClient, private val identity: DeviceId
                 check(e.approved && e.channel == key)
                 val id = checkNotNull(e.ticketDigest)
                 check(id !in trust && trust.size < MAX_PAIRED_PHONES)
-                if (!saveTrust(trust + (id to Trust(checkNotNull(ch.tls.peer))))) return
+                val initialOutgoing = if (unifiedPolicy) LocalShares().reconcile(id, policy, store) else LocalShares()
+                if (!saveTrust(trust + (id to Trust(checkNotNull(ch.tls.peer), outgoing = initialOutgoing)))) return
                 command("allow $id")
             }
             else -> error("No account operations during enrollment")
@@ -306,7 +354,7 @@ class DesktopHost(private val client: HttpClient, private val identity: DeviceId
     private fun publish(ch: Channel) {
         if (!ui.value.online) return
         val t = trust[ch.grant] ?: return
-        if (ch.multi) { ch.stream.publish(t.outgoing, store); return }
+        if (ch.multi) { ch.stream.publish(t.outgoing, store, deviceNameProvider?.invoke(), labelProvider); return }
         val grant = t.outgoing.entries.firstOrNull { it.key.providerId == ProviderId.DEVIN }
         val card = grant?.let {
             val account = store.state.value.accounts[it.key]

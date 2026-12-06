@@ -1,14 +1,14 @@
 package saien.quotadog.app
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.material.OutlinedTextField
 import androidx.compose.material.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -23,6 +23,7 @@ import quotadog.composeapp.generated.resources.*
 import saien.quotadog.*
 import saien.quotadog.app.components.*
 import saien.quotadog.app.theme.QdTheme
+import saien.quotadog.app.theme.QdTone
 import saien.quotadog.hostsync.*
 import kotlin.math.roundToInt
 
@@ -42,19 +43,21 @@ internal class PhoneAccountNames(private val prefs: AppPreferences) {
             val alias = entry(row.key).value
             val account = (row as? DashboardAccount.Local)?.account
             val email = account?.phoneEmail()?.privateLabel()
-            val name = alias?.privateLabel() ?: email ?: when (row) {
-                is DashboardAccount.Remote -> stringResource(
-                    if (row.source.card.workspace) Res.string.phone_workspace else Res.string.phone_account,
-                    row.source.card.ref.take(8).uppercase(),
-                )
+            val remoteLabel = (row as? DashboardAccount.Remote)?.source?.card?.label?.takeIf { it.isNotBlank() }?.privateLabel()
+            val name = alias?.privateLabel() ?: email ?: remoteLabel ?: when (row) {
+                is DashboardAccount.Remote -> if (row.source.card.workspace) {
+                    stringResource(Res.string.phone_shared_workspace)
+                } else {
+                    row.source.peer.label.takeIf { it.isNotBlank() } ?: stringResource(Res.string.phone_shared_account)
+                }
                 is DashboardAccount.Local -> when {
                     row.account.accountKey.isPending -> stringResource(Res.string.phone_sign_in)
                     else -> row.localObservation?.takeIf { it.providerId == ProviderId.AMP }?.phoneQuotaDisplay()
                         ?.workspaceOnlyName?.takeIf { it.isNotBlank() && '@' !in it }
-                        ?: stringResource(Res.string.phone_account, row.key.shortCode().take(8))
+                        ?: stringResource(Res.string.phone_account, row.key.shortCode().take(6))
                 }
             }
-            row.key to PhoneAccountTitle(name, email, alias)
+            row.key to PhoneAccountTitle(name, email ?: remoteLabel, alias)
         }
         val distinct = titles.toMutableMap()
         for (group in rows.groupBy { it.provider to titles.getValue(it.key).name.lowercase() }.values) {
@@ -78,7 +81,9 @@ internal class PhoneAccountNames(private val prefs: AppPreferences) {
     }
 }
 
-/** Both phone apps use this row, including before pairing. A refresh never opens the sheet. */
+private data class RowAlert(val message: String, val tone: QdTone)
+
+/** Both phone apps use this card, including before pairing. Refresh never opens the detail sheet. */
 @Composable
 internal fun PhoneAccountRow(
     row: DashboardAccount, title: PhoneAccountTitle, mode: UsageDisplayMode, projected: Boolean,
@@ -86,6 +91,9 @@ internal fun PhoneAccountRow(
     now: Instant = Clock.System.now(), reorder: @Composable () -> Unit = {}, onRemove: (AccountKey) -> Unit,
     signIn: @Composable (AccountUiState) -> Unit,
 ) {
+    val colors = QdTheme.colors
+    val spacing = QdTheme.spacing
+    val sizing = QdTheme.sizing
     val local = row as? DashboardAccount.Local
     val peer = row.readingSource
     var open by remember(row.key) { mutableStateOf(false) }
@@ -97,110 +105,416 @@ internal fun PhoneAccountRow(
         is DashboardAccount.Local -> row.copies
         is DashboardAccount.Remote -> listOf(row.source)
     }
+
     val timeout = stringResource(Res.string.phone_refresh_unconfirmed)
-    val meta = buildList {
-        if (row.busy && !pendingLogin) add("Refreshing…")
-        when (local?.account?.authState) {
-            AuthState.RateLimited -> add("Rate limited on this phone")
-            AuthState.Unauthorized, AuthState.RequiresRelogin, AuthState.NotConfigured -> add("Sign-in needed on this phone")
-            AuthState.Error -> add(if (pendingLogin) "Sign-in failed" else "Local refresh failed")
-            else -> Unit
-        }
-        if (peer != null) {
-            if (!peer.peer.online) add("Computer offline")
-            peer.problem()?.let(::add)
-            if (reading != null) {
-                val stamp = reading.collected.shortTime(now)
-                add(if (peer.peer.online) "${peer.peer.label} · $stamp" else "Cached $stamp")
-            }
-            if (peer.card.access == Access.View) add(if (local == null) "View only" else "Computer view only")
-            if (!peer.peer.online && target is DashboardRefresh.Here) add("Phone can refresh")
-        } else if (local != null && reading != null) {
-            if (local.copies.any { !it.peer.online }) add("Computer offline")
-            if (local.localObservation?.stale == true) add("Cached ${reading.collected.shortTime(now)}")
-            else if (local.copies.isNotEmpty()) add("This phone · ${reading.collected.shortTime(now)}")
-        }
-    }.joinToString(" · ")
+    val unconfirmed = sources.any { it.card.ref in it.peer.unconfirmedRefs }
     val clockNote = when {
-        peer?.uncertainOnly == true -> "Unverified source time · No trusted reading yet"
+        peer?.uncertainOnly == true -> stringResource(Res.string.quota_clock_unverified)
         peer?.clockWarning == true || local?.localClockWarning == true || local?.copies.orEmpty().any { it.clockWarning } ->
-            "Device clocks differ · Check both devices"
+            stringResource(Res.string.quota_clock_diff)
         else -> null
     }
-    Box(modifier.background(QdTheme.colors.backgroundElevated)) {
-        // Sibling hit targets keep all text accessible and row taps separate from the refresh
-        // and reorder buttons. No nested clickable row that can also send a refresh.
-        val openLabel = stringResource(Res.string.phone_open_details, row.provider.displayName, title.label)
-        Box(Modifier.matchParentSize().semantics { contentDescription = openLabel }
-            .clickable(role = Role.Button) { open = true })
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(top = 3.dp, bottom = 13.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                PhoneTitle(row.provider, title, Modifier.weight(1f), chevron = true)
-                reorder()
-                if (target != null) {
-                    val action = stringResource(Res.string.phone_refresh_action, target.phoneLabel(), row.provider.displayName, title.label)
-                    QdIconButton(refresh, diameter = 48.dp, enabled = !row.busy,
-                        modifier = Modifier.semantics { contentDescription = action }) {
-                        QdRefreshIcon(size = 17.dp, tint = QdTheme.colors.primary)
-                    }
-                }
-            }
-            val amountFirst = reading != null && reading.amounts.isNotEmpty() && reading.windows.none { it.used != null || it.unlimited }
-            if (pendingLogin) PhoneNote("Open details for sign-in")
-            else if (amountFirst) PhoneAmount(reading.amounts.first())
-            else if (reading == null || reading.summary.isEmpty()) PhoneNote(if (reading == null) "Waiting for first reading" else "Quota not reported")
-            else reading.summary.forEach { PhoneMeasure(it, mode, now) }
-            if (reading != null && reading.moreCritical > 0) PhoneNote("${reading.moreCritical} more ${if (reading.moreCritical == 1) "window" else "windows"} near limit")
-            if (meta.isNotEmpty()) PhoneNote(meta)
-            if (sources.any { it.card.ref in it.peer.unconfirmedRefs }) PhoneNote(timeout)
-            clockNote?.let { PhoneNote(it) }
+
+    val primaryAlert: RowAlert? = when {
+        local?.account?.authState == AuthState.RateLimited ->
+            RowAlert(stringResource(Res.string.quota_problem_local_limited), QdTone.Warning)
+        local?.account?.authState in setOf(AuthState.Unauthorized, AuthState.RequiresRelogin, AuthState.NotConfigured) ->
+            RowAlert(stringResource(Res.string.quota_problem_local_signin), QdTone.Danger)
+        local?.account?.authState == AuthState.Error ->
+            RowAlert(
+                stringResource(if (pendingLogin) Res.string.quota_problem_signin_failed else Res.string.quota_problem_local_failed),
+                QdTone.Danger,
+            )
+        peer?.card?.status == SourceStatus.LoginRequired ->
+            RowAlert(stringResource(Res.string.quota_problem_computer_signin), QdTone.Danger)
+        peer?.card?.status == SourceStatus.RateLimited ->
+            RowAlert(stringResource(Res.string.quota_problem_computer_limited), QdTone.Warning)
+        peer?.card?.status == SourceStatus.Failed ->
+            RowAlert(stringResource(Res.string.quota_problem_computer_failed), QdTone.Danger)
+        unconfirmed ->
+            RowAlert(timeout, QdTone.Warning)
+        clockNote != null ->
+            RowAlert(clockNote, QdTone.Warning)
+        peer != null && !peer.peer.online ->
+            RowAlert(stringResource(Res.string.computer_unavailable), QdTone.Warning)
+        else -> null
+    }
+
+    val footerLine: String? = reading?.let { current ->
+        val stamp = current.collected.shortTime(now)
+        when {
+            peer != null && peer.peer.online -> "${peer.peer.label} · $stamp"
+            peer != null -> "${peer.peer.label} · ${stringResource(Res.string.quota_cached_at, stamp)}"
+            local?.localObservation?.stale == true -> stringResource(Res.string.quota_cached_at, stamp)
+            else -> stringResource(Res.string.quota_updated_at, stamp)
         }
     }
 
-    if (open) QdPhoneSheet(stringResource(Res.string.close_details), onClose = { open = false }, header = {
-        PhoneTitle(row.provider, title, Modifier.weight(1f))
-    }) {
-        val identity = listOfNotNull(title.email?.takeUnless { it.equals(title.name, ignoreCase = true) }, reading?.plan).joinToString(" · ")
-        if (identity.isNotEmpty()) PhoneNote(identity)
-        PhoneSection("All quota")
-        if (reading == null) PhoneNote("Waiting for first reading") else {
-            reading.windows.forEach { w ->
-                PhoneMeasure(w, mode, now, hideReset = reading.commonReset != null, detail = true)
-                if (projected && clockNote == null) {
-                    reading.estimatedAtReset(w, now)?.let {
-                        PhoneNote("Estimated at reset: ${(it * 100).roundToInt()}% used")
+    val viewOnlyRemote = peer != null && peer.card.access == Access.View && local == null
+    val shape = QdTheme.shapes.md
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.backgroundElevated)
+            .border(sizing.borderWidth, colors.border, shape),
+    ) {
+        val openLabel = stringResource(Res.string.phone_open_details, row.provider.displayName, title.label)
+        Box(
+            Modifier
+                .matchParentSize()
+                .semantics { contentDescription = openLabel }
+                .clickable(role = Role.Button) { open = true },
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = spacing.lg),
+            verticalArrangement = Arrangement.spacedBy(spacing.md),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.md),
+            ) {
+                QdProviderAvatar(row.provider, size = sizing.avatarLg)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    ) {
+                        Text(
+                            text = row.provider.displayName,
+                            style = QdTheme.typography.titleMedium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        reading?.plan?.let { QdPlanLabel(it) }
+                        if (viewOnlyRemote) {
+                            QdBadge(text = stringResource(Res.string.quota_view_only), tone = QdTone.Neutral)
+                        }
+                    }
+                    Text(
+                        text = title.label,
+                        style = QdTheme.typography.caption,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                reorder()
+                if (target != null) {
+                    val action = stringResource(Res.string.phone_refresh_action, target.phoneLabel(), row.provider.displayName, title.label)
+                    QdRefreshIconButton(
+                        busy = row.busy,
+                        onClick = refresh,
+                        contentDescription = action,
+                        diameter = 36.dp,
+                        iconSize = sizing.iconMd,
+                        activeTint = colors.primary,
+                    )
+                }
+            }
+
+            val amountFirst = reading != null && reading.amounts.isNotEmpty() && reading.windows.none { it.used != null || it.unlimited }
+            Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
+                when {
+                    pendingLogin -> PhoneNote(stringResource(Res.string.quota_open_for_signin))
+                    amountFirst -> PhoneAmount(reading.amounts.first())
+                    reading == null -> PhoneNote(stringResource(Res.string.quota_waiting))
+                    reading.summary.isEmpty() -> PhoneNote(stringResource(Res.string.quota_not_reported))
+                    else -> reading.summary.forEach { window ->
+                        PhoneQuotaMeter(window, mode, now, detail = false)
+                    }
+                }
+                if (reading != null && reading.moreCritical > 0) {
+                    Text(
+                        text = stringResource(Res.string.quota_more_critical, reading.moreCritical),
+                        style = QdTheme.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.danger,
+                    )
+                }
+            }
+
+            if (primaryAlert != null) {
+                QdBanner(message = primaryAlert.message, tone = primaryAlert.tone, compact = true, maxLines = 2)
+            }
+            if (footerLine != null) {
+                Text(
+                    text = footerLine,
+                    style = QdTheme.typography.caption,
+                    color = colors.textTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+
+    if (open) {
+        PhoneAccountDetailSheet(
+            row = row,
+            title = title,
+            reading = reading,
+            mode = mode,
+            projected = projected,
+            now = now,
+            target = target,
+            sources = sources,
+            primaryAlert = primaryAlert,
+            clockNote = clockNote,
+            timeout = timeout,
+            onRefresh = refresh,
+            onRename = onRename,
+            onRemove = { key -> open = false; onRemove(key) },
+            onClose = { open = false },
+            signIn = signIn,
+        )
+    }
+}
+
+@Composable
+private fun PhoneAccountDetailSheet(
+    row: DashboardAccount,
+    title: PhoneAccountTitle,
+    reading: PhoneReading?,
+    mode: UsageDisplayMode,
+    projected: Boolean,
+    now: Instant,
+    target: DashboardRefresh?,
+    sources: List<RemoteSource>,
+    primaryAlert: RowAlert?,
+    clockNote: String?,
+    timeout: String,
+    onRefresh: () -> Unit,
+    onRename: (String) -> Unit,
+    onRemove: (AccountKey) -> Unit,
+    onClose: () -> Unit,
+    signIn: @Composable (AccountUiState) -> Unit,
+) {
+    val colors = QdTheme.colors
+    val spacing = QdTheme.spacing
+    val sizing = QdTheme.sizing
+    val local = row as? DashboardAccount.Local
+    val peer = row.readingSource
+    val pendingLogin = local?.account?.accountKey?.isPending == true
+
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var showSourceDetails by remember { mutableStateOf(false) }
+
+    val underlyingEmail = title.email?.takeUnless { it.equals(title.name, ignoreCase = true) }
+    val overflowActions = buildList {
+        if (!pendingLogin) {
+            add(
+                QdMenuAction(
+                    label = stringResource(if (title.alias == null) Res.string.nickname_add else Res.string.nickname_edit),
+                    icon = { tint, size -> QdPencilIcon(tint = tint, size = size) },
+                    onClick = { showRenameDialog = true },
+                ),
+            )
+        }
+        if (sources.isNotEmpty()) {
+            add(
+                QdMenuAction(
+                    label = stringResource(if (showSourceDetails) Res.string.quota_hide_source_details else Res.string.quota_source_details),
+                    icon = { tint, size -> QdInfoIcon(tint = tint, size = size) },
+                    onClick = { showSourceDetails = !showSourceDetails },
+                ),
+            )
+        }
+        if (local != null) {
+            add(
+                QdMenuAction(
+                    label = stringResource(Res.string.remove_local_account),
+                    destructive = true,
+                    icon = { tint, size -> QdTrashIcon(tint = tint, size = size) },
+                    onClick = { onRemove(local.account.accountKey) },
+                ),
+            )
+        }
+    }
+
+    QdPhoneSheet(
+        closeLabel = stringResource(Res.string.close_details),
+        onClose = onClose,
+        header = {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.md),
+            ) {
+                QdProviderAvatar(row.provider, size = 28.dp)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    ) {
+                        Text(
+                            text = row.provider.displayName,
+                            style = QdTheme.typography.titleLarge,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        reading?.plan?.let { QdPlanLabel(it) }
+                    }
+                    val subtitle = listOfNotNull(title.label, underlyingEmail).joinToString(" · ")
+                    Text(
+                        text = subtitle,
+                        style = QdTheme.typography.caption,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (target != null) {
+                QdRefreshIconButton(
+                    busy = row.busy,
+                    onClick = onRefresh,
+                    contentDescription = target.phoneLabel(),
+                    diameter = sizing.actionTouch,
+                    iconSize = 17.dp,
+                    activeTint = colors.primary,
+                )
+            }
+            QdOverflowMenu(
+                actions = overflowActions,
+                contentDescription = stringResource(Res.string.more_actions),
+                diameter = sizing.actionTouch,
+                iconSize = 17.dp,
+            )
+        },
+    ) {
+        if (primaryAlert != null) {
+            QdBanner(message = primaryAlert.message, tone = primaryAlert.tone, compact = true)
+        }
+        if (local != null) {
+            signIn(local.account)
+        }
+
+        if (reading == null) {
+            QdSurfaceGroup(padding = PaddingValues(spacing.md), spacedBy = spacing.md) {
+                PhoneNote(stringResource(Res.string.quota_waiting))
+            }
+        } else {
+            if (reading.windows.isNotEmpty() || reading.amounts.isEmpty()) {
+                QdSurfaceGroup(padding = PaddingValues(spacing.md), spacedBy = spacing.md) {
+                    if (reading.windows.isEmpty()) {
+                        PhoneNote(stringResource(Res.string.quota_not_reported))
+                    } else {
+                        reading.windows.forEachIndexed { index, window ->
+                            if (index > 0) QdDivider()
+                            Column(verticalArrangement = Arrangement.spacedBy(spacing.xs)) {
+                                PhoneQuotaMeter(window, mode, now, hideReset = reading.commonReset != null, detail = true)
+                                if (projected && clockNote == null) {
+                                    reading.estimatedAtReset(window, now)?.let { est ->
+                                        Text(
+                                            text = stringResource(Res.string.quota_estimated_reset, (est * 100).roundToInt()),
+                                            style = QdTheme.typography.caption,
+                                            color = colors.textTertiary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        reading.commonReset?.let { reset ->
+                            QdDivider()
+                            QdFactRow(stringResource(Res.string.quota_all_windows_reset), reset.exactTime())
+                        }
                     }
                 }
             }
-            reading.commonReset?.let { PhoneNote("All windows reset · ${it.exactTime()}") }
-            reading.amounts.forEach { PhoneAmount(it) }
-            if (reading.windows.isEmpty() && reading.amounts.isEmpty()) PhoneNote("Quota not reported")
-            PhoneNote("Collected by ${peer?.peer?.label ?: "this phone"}")
-            PhoneNote("Collected · ${reading.collected.exactTime()}")
+
+            if (reading.amounts.isNotEmpty()) {
+                QdSurfaceGroup(padding = PaddingValues(spacing.md), spacedBy = spacing.md) {
+                    reading.amounts.forEachIndexed { index, line ->
+                        if (index > 0) QdDivider()
+                        PhoneAmount(line)
+                    }
+                }
+            }
+
+            val origin = if (peer != null) {
+                stringResource(Res.string.quota_synced_from, peer.peer.label)
+            } else {
+                stringResource(Res.string.quota_this_device)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = spacing.xxs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+            ) {
+                Text(
+                    text = "$origin · ${stringResource(Res.string.quota_updated_at, reading.collected.exactTime())}",
+                    style = QdTheme.typography.caption,
+                    color = colors.textTertiary,
+                    modifier = Modifier.weight(1f),
+                )
+                if (peer?.card?.access == Access.View && target == null) {
+                    QdBadge(text = stringResource(Res.string.quota_view_only), tone = QdTone.Neutral)
+                }
+            }
         }
-        clockNote?.let { PhoneNote(it) }
-        PhoneSection("Refresh sources")
-        if (local != null) PhoneFact("This phone", when {
-            local.account.authState == AuthState.RateLimited -> "Rate limited"
-            target is DashboardRefresh.Here -> "Can refresh"
-            local.account.authState in setOf(AuthState.Unauthorized, AuthState.RequiresRelogin, AuthState.TokenExpired, AuthState.NotConfigured) -> "Sign-in needed"
-            else -> "Unavailable"
-        })
-        for (source in sources) {
-            PhoneFact(source.peer.label, listOfNotNull("Offline".takeUnless { source.peer.online },
-                if (source.card.access == Access.View) "View only" else if (source.peer.online) "Can refresh" else null).joinToString(" · "))
-            source.problem()?.let { PhoneNote(it) }
-            if (source.card.ref in source.peer.unconfirmedRefs) PhoneNote(timeout)
+
+        if (showSourceDetails) {
+            QdSurfaceGroup(padding = PaddingValues(spacing.md), spacedBy = spacing.md) {
+                Text(
+                    text = stringResource(Res.string.quota_source_details),
+                    style = QdTheme.typography.labelLarge,
+                    color = colors.textPrimary,
+                )
+                if (local != null) {
+                    val localStatus = stringResource(
+                        when {
+                            local.account.authState == AuthState.RateLimited -> Res.string.quota_status_rate_limited
+                            target is DashboardRefresh.Here -> Res.string.quota_status_can_refresh
+                            local.account.authState in setOf(
+                                AuthState.Unauthorized,
+                                AuthState.RequiresRelogin,
+                                AuthState.TokenExpired,
+                                AuthState.NotConfigured,
+                            ) -> Res.string.quota_status_signin_needed
+                            else -> Res.string.quota_status_unavailable
+                        },
+                    )
+                    QdFactRow(stringResource(Res.string.quota_this_device), localStatus)
+                }
+                for (source in sources) {
+                    val statusParts = buildList {
+                        if (!source.peer.online) add(stringResource(Res.string.quota_status_offline))
+                        if (source.card.access == Access.View) add(stringResource(Res.string.quota_view_only))
+                        else if (source.peer.online) add(stringResource(Res.string.quota_status_can_refresh))
+                    }.joinToString(" · ")
+                    QdFactRow(source.peer.label, statusParts)
+                    source.problemRes()?.let { PhoneNote(stringResource(it)) }
+                    if (source.card.ref in source.peer.unconfirmedRefs) PhoneNote(timeout)
+                }
+            }
         }
-        if (target != null) QdButton(if (row.busy) "Refreshing…" else target.phoneLabel(), refresh,
-            Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !row.busy)
-        else if (local?.account?.authState == AuthState.RateLimited) PhoneNote("No request sent to another source.")
-        if (local != null) signIn(local.account)
-        if (local?.account?.accountKey?.isPending != true) AliasEditor(title.alias, onRename)
-        if (local != null) QdButton(stringResource(Res.string.remove_local_account), { open = false; onRemove(local.account.accountKey) },
-            variant = QdButtonVariant.Ghost, size = QdButtonSize.Small)
     }
+
+    QdTextInputDialog(
+        visible = showRenameDialog,
+        title = stringResource(Res.string.nickname_dialog_title),
+        description = stringResource(Res.string.nickname_dialog_hint),
+        initialValue = title.alias.orEmpty(),
+        label = stringResource(Res.string.nickname_label),
+        placeholder = title.email ?: title.name,
+        saveLabel = stringResource(Res.string.nickname_save),
+        cancelLabel = stringResource(Res.string.cancel),
+        clearLabel = stringResource(Res.string.clear),
+        onSave = onRename,
+        onDismiss = { showRenameDialog = false },
+    )
 }
 
 @Composable
@@ -209,11 +523,11 @@ private fun DashboardRefresh.phoneLabel() = when (this) {
     is DashboardRefresh.There -> source.peer.refreshLabel
 }
 
-private fun RemoteSource.problem() = when (card.status) {
+private fun RemoteSource.problemRes() = when (card.status) {
     SourceStatus.Ready -> null
-    SourceStatus.LoginRequired -> "Sign-in needed on computer"
-    SourceStatus.RateLimited -> "Computer rate limited"
-    SourceStatus.Failed -> "Refresh failed on computer"
+    SourceStatus.LoginRequired -> Res.string.quota_problem_computer_signin
+    SourceStatus.RateLimited -> Res.string.quota_problem_computer_limited
+    SourceStatus.Failed -> Res.string.quota_problem_computer_failed
 }
 
 private fun Instant.exactTime() = exactLocalTimeLabel().substringBefore('\n')
@@ -223,58 +537,86 @@ private fun Instant.shortTime(now: Instant): String {
 }
 
 @Composable
-private fun PhoneTitle(provider: ProviderId, title: PhoneAccountTitle, modifier: Modifier, chevron: Boolean = false) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        QdProviderAvatar(provider, size = 24.dp)
-        Text("${provider.displayName} · ${title.name}", Modifier.weight(1f, fill = false), color = QdTheme.colors.textPrimary,
-            style = QdTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        title.suffix?.let { Text(it, style = QdTheme.typography.caption, color = QdTheme.colors.textSecondary) }
-        if (chevron) QdChevronRightIcon(size = 12.dp, tint = QdTheme.colors.textSecondary)
-    }
-}
-
-@Composable
-private fun PhoneMeasure(w: PhoneWindow, mode: UsageDisplayMode, now: Instant, hideReset: Boolean = false, detail: Boolean = false) {
+private fun PhoneQuotaMeter(
+    w: PhoneWindow,
+    mode: UsageDisplayMode,
+    now: Instant,
+    hideReset: Boolean = false,
+    detail: Boolean = false,
+) {
     val colors = QdTheme.colors
+    val spacing = QdTheme.spacing
     val used = w.used
     val value = used?.let { if (mode == UsageDisplayMode.Used) it else 1 - it }
     val amount = when {
-        w.unlimited -> "Unlimited"
-        value == null -> "Not reported"
-        else -> "${(value * 100).roundToInt()}% ${if (mode == UsageDisplayMode.Used) "used" else "left"}"
+        w.unlimited -> stringResource(Res.string.quota_unlimited)
+        value == null -> stringResource(Res.string.quota_not_reported)
+        else -> stringResource(
+            if (mode == UsageDisplayMode.Used) Res.string.quota_used_pct else Res.string.quota_left_pct,
+            (value * 100).roundToInt(),
+        )
     }
-    val reset = w.reset?.let { end ->
+    val resetShort = w.reset?.let { end ->
         val minutes = ((end - now).inWholeSeconds + 30) / 60
         when {
-            end <= now -> "Reset due"
-            minutes < 60 -> "Reset in ${minutes.coerceAtLeast(1)}m"
-            minutes < 1440 -> "Reset in ${(minutes + 30) / 60}h"
-            else -> "Reset in ${(minutes + 720) / 1440}d"
+            end <= now -> stringResource(Res.string.quota_reset_due)
+            minutes < 60 -> stringResource(Res.string.quota_reset_in_m, minutes.coerceAtLeast(1).toInt())
+            minutes < 1440 -> stringResource(Res.string.quota_reset_in_h, ((minutes + 30) / 60).toInt())
+            else -> stringResource(Res.string.quota_reset_in_d, ((minutes + 720) / 1440).toInt())
         }
     }
-    val fill = when { used == null -> colors.meter; used >= .9 -> colors.danger; used >= .7 -> colors.warning; else -> colors.meter }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val largeText = maxWidth / LocalDensity.current.fontScale < 275.dp
-        val label: @Composable (Modifier) -> Unit = { modifier ->
-            Text(w.label, modifier, style = QdTheme.typography.bodyMedium, color = colors.textSecondary,
-                maxLines = if (detail) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+        ) {
+            Text(
+                text = w.label,
+                modifier = Modifier.weight(1f),
+                style = QdTheme.typography.bodyMedium,
+                color = colors.textSecondary,
+                maxLines = if (detail) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = amount,
+                style = QdTheme.typography.numeric.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.quotaValue(used),
+                textAlign = TextAlign.End,
+                maxLines = 1,
+            )
+            if (!detail && !hideReset && resetShort != null) {
+                Text(
+                    text = "· $resetShort",
+                    style = QdTheme.typography.caption,
+                    color = colors.textTertiary,
+                    maxLines = 1,
+                )
+            }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            if (largeText) label(Modifier)
-            Row(Modifier.fillMaxWidth().heightIn(min = 20.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                if (!largeText) label(Modifier.weight(1.3f))
-                if (value != null) QdProgressBar(value.toFloat(), Modifier.weight(1f), fill = fill)
-                else Spacer(Modifier.weight(.25f))
-                Text(amount, Modifier.widthIn(min = 62.dp), textAlign = TextAlign.End,
-                    style = QdTheme.typography.numeric.copy(fontWeight = FontWeight.SemiBold),
-                    color = if ((used ?: 0.0) >= .9) colors.danger else colors.textPrimary)
-                if (!hideReset) {
-                    val time: @Composable () -> Unit = {
-                        Text(reset ?: "—", Modifier.widthIn(min = 70.dp), textAlign = TextAlign.End,
-                            style = QdTheme.typography.caption, color = colors.textSecondary)
-                    }
-                    if (detail) QdTimestamp(w.reset, time) else time()
+        if (value != null) {
+            QdProgressBar(
+                progress = value.toFloat(),
+                modifier = Modifier.fillMaxWidth(),
+                height = QdTheme.sizing.barRegular,
+                fill = colors.quotaFill(used),
+            )
+        }
+        if (detail && !hideReset) {
+            w.reset?.let { resetTime ->
+                QdTimestamp(resetTime) {
+                    val exact = resetTime.exactTime()
+                    val text = if (resetShort != null) "$resetShort · $exact" else exact
+                    Text(
+                        text = text,
+                        style = QdTheme.typography.caption,
+                        color = colors.textTertiary,
+                    )
                 }
             }
         }
@@ -283,38 +625,8 @@ private fun PhoneMeasure(w: PhoneWindow, mode: UsageDisplayMode, now: Instant, h
 
 @Composable
 private fun PhoneAmount(line: String) {
-    if (": " in line) PhoneFact(line.substringBefore(": "), line.substringAfter(": ")) else PhoneNote(line)
-}
-
-@Composable
-private fun PhoneFact(label: String, value: String) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, Modifier.weight(1f), style = QdTheme.typography.bodyMedium, color = QdTheme.colors.textSecondary)
-        Text(value, Modifier.widthIn(max = 185.dp), style = QdTheme.typography.numeric, color = QdTheme.colors.textPrimary, textAlign = TextAlign.End)
-    }
+    if (": " in line) QdFactRow(line.substringBefore(": "), line.substringAfter(": ")) else PhoneNote(line)
 }
 
 @Composable
 private fun PhoneNote(text: String) = Text(text, style = QdTheme.typography.caption, color = QdTheme.colors.textSecondary)
-
-@Composable
-private fun PhoneSection(label: String) {
-    Spacer(Modifier.fillMaxWidth().height(1.dp).background(QdTheme.colors.border))
-    Text(label, style = QdTheme.typography.labelLarge, color = QdTheme.colors.textPrimary)
-}
-
-@Composable
-private fun AliasEditor(alias: String?, save: (String) -> Unit) {
-    var editing by remember { mutableStateOf(false) }
-    var draft by remember(alias) { mutableStateOf(alias.orEmpty()) }
-    if (!editing) QdButton(stringResource(if (alias == null) Res.string.nickname_add else Res.string.nickname_edit), { draft = alias.orEmpty(); editing = true },
-        variant = QdButtonVariant.Ghost, size = QdButtonSize.Small)
-    else {
-        OutlinedTextField(draft, { draft = it.take(48) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(Res.string.nickname_label)) },
-            textStyle = QdTheme.typography.bodyLarge.copy(color = QdTheme.colors.textPrimary))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            QdButton(stringResource(Res.string.nickname_save), { save(draft); editing = false }, size = QdButtonSize.Small)
-            QdButton(stringResource(Res.string.cancel), { editing = false }, variant = QdButtonVariant.Ghost, size = QdButtonSize.Small)
-        }
-    }
-}

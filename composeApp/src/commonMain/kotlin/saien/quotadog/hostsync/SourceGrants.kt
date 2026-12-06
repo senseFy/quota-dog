@@ -1,89 +1,145 @@
 package saien.quotadog.hostsync
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import org.jetbrains.compose.resources.stringResource
+import quotadog.composeapp.generated.resources.Res
+import quotadog.composeapp.generated.resources.sync_share_selected_empty
 import saien.quotadog.AccountKey
 import saien.quotadog.AccountUiState
 import saien.quotadog.AuthState
 import saien.quotadog.EmailPrivacyMode
 import saien.quotadog.ProviderId
 import saien.quotadog.ProviderUsageSnapshot
-import saien.quotadog.app.accountTitle
 import saien.quotadog.app.attributableSnapshot
-import saien.quotadog.app.components.QdButton
-import saien.quotadog.app.components.QdButtonSize
-import saien.quotadog.app.components.QdButtonVariant
-import saien.quotadog.app.components.QdSegmentedControl
+import saien.quotadog.app.components.QdCheckbox
+import saien.quotadog.app.components.QdDivider
+import saien.quotadog.app.components.QdProviderAvatar
+import saien.quotadog.app.components.QdSurfaceGroup
+import saien.quotadog.app.displayEmail
+import saien.quotadog.app.maskEmailPlain
 import saien.quotadog.app.theme.QdTheme
 
-// Only the owner sees this device-local label. It also distinguishes two imports with the same
-// email on the same provider. Received cards use different, per-pair random grant labels.
+// Fallback local discriminator when an account has no readable email or nickname.
 internal fun AccountKey.localSourceLabel() = "Account ${accountId.hashCode().toUInt().toString(16).padStart(8, '0').uppercase()}"
 
-internal data class GrantOption(val label: String, val snapshot: ProviderUsageSnapshot)
-internal data class GrantSources(
-    val accounts: Map<AccountKey, GrantOption>,
-    val workspaces: Map<AccountKey, GrantOption>,
+internal data class ShareableItem(
+    val key: AccountKey,
+    val provider: ProviderId,
+    val workspace: Boolean,
+    val primaryLabel: String,
+    val secondaryLabel: String?,
+    val snapshot: ProviderUsageSnapshot,
 )
 
-internal fun shareableSources(local: Collection<AccountUiState>, privacy: EmailPrivacyMode): GrantSources {
-    val accounts = mutableMapOf<AccountKey, GrantOption>()
-    val workspaces = mutableMapOf<AccountKey, GrantOption>()
-    for (account in local.sortedWith(compareBy({ it.providerId.displayName }, { it.accountKey.accountId }))) {
-        if (account.authState != AuthState.LoggedIn) continue
-        val snapshot = account.attributableSnapshot() ?: continue
-        val key = account.accountKey
-        val label = "${account.accountTitle(privacy)} · ${key.localSourceLabel()}"
-        if (snapshot.toQuotaReading() != null) accounts[key] = GrantOption(label, snapshot)
-        // The grant's opaque scope (or one-observation nonce) is not a name a user can recognize.
-        val workspace = snapshot.ampWorkspaceName?.takeIf { it.isNotBlank() }
-        if (workspace != null && key.providerId == ProviderId.AMP && snapshot.toQuotaReading(workspace = true) != null) {
-            workspaces[key] = GrantOption("$label · $workspace workspace credits", snapshot)
-        }
+/**
+ * Computes a clean, human-readable label sent over the end-to-end encrypted channel.
+ * Never exposes opaque local record IDs, credential paths, or provider error messages.
+ */
+internal fun shareLabelFor(
+    account: AccountUiState,
+    workspace: Boolean,
+    privacy: EmailPrivacyMode,
+    localAlias: String? = null,
+): String? {
+    if (workspace) {
+        return account.snapshot?.ampWorkspaceName?.trim()?.takeIf { it.isNotEmpty() }?.take(48)
     }
-    return GrantSources(accounts, workspaces)
+    val raw = localAlias?.trim()?.takeIf { it.isNotEmpty() }
+        ?: account.displayEmail()?.trim()?.takeIf { it.isNotEmpty() }
+        ?: return null
+    val formatted = if (privacy == EmailPrivacyMode.Masked) raw.maskEmailPlain() else raw
+    return formatted.take(48)
 }
 
-private val accessOptions = listOf("Not shared" to Access.Off, "View only" to Access.View, "Allow refresh" to Access.Refresh)
-
-/** Callers supply only local candidates and this recipient's outgoing grants, never received refs. */
-@Composable
-internal fun SourceGrants(
-    sources: GrantSources,
-    grants: Map<AccountKey, GrantPermission>,
-    workspaceGrants: Map<AccountKey, GrantPermission>,
-    onSetAccess: (GrantEdit) -> Unit,
-) {
-    if (sources.accounts.isEmpty() && sources.workspaces.isEmpty()) {
-        Hint("Refresh a signed-in account on this device to make it available for sharing.")
-    }
-    for (workspace in listOf(false, true)) {
-        val available = if (workspace) sources.workspaces else sources.accounts
-        val allowed = if (workspace) workspaceGrants else grants
-        val keys = available.keys + allowed.keys
-        if (workspace && keys.isNotEmpty()) {
-            Text("Amp workspace credits", style = QdTheme.typography.titleMedium, color = QdTheme.colors.textPrimary)
-            Hint("Separate permission. Sharing an Amp account does not share its workspace credits.")
+internal fun shareableItems(
+    local: Collection<AccountUiState>,
+    privacy: EmailPrivacyMode,
+    workspaceSuffix: String = "Workspace",
+): List<ShareableItem> {
+    val raw = buildList {
+        for (account in local.sortedWith(compareBy({ it.providerId.displayName }, { it.accountKey.accountId }))) {
+            if (account.authState != AuthState.LoggedIn) continue
+            val snapshot = account.attributableSnapshot() ?: continue
+            val key = account.accountKey
+            val email = account.displayEmail()?.let { if (privacy == EmailPrivacyMode.Masked) it.maskEmailPlain() else it }
+            if (snapshot.toQuotaReading() != null) {
+                add(ShareableItem(key, account.providerId, false, account.providerId.displayName, email, snapshot))
+            }
+            val workspace = snapshot.ampWorkspaceName?.takeIf { it.isNotBlank() }
+            if (workspace != null && key.providerId == ProviderId.AMP && snapshot.toQuotaReading(workspace = true) != null) {
+                add(ShareableItem(key, account.providerId, true, "${account.providerId.displayName} · $workspaceSuffix", workspace, snapshot))
+            }
         }
-        for (source in keys) key(source, workspace) {
-            val option = available[source]
-            val permission = allowed[source]
-            val access = permission?.access ?: Access.Off
-            val select = { to: Access -> onSetAccess(GrantEdit(source, workspace, permission, to, option?.snapshot)) }
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(QdTheme.spacing.xs)) {
-                Text(option?.label ?: "${source.providerId.displayName} · ${source.localSourceLabel()}",
-                    style = QdTheme.typography.labelLarge, color = QdTheme.colors.textPrimary)
-                if (option != null) QdSegmentedControl(options = accessOptions, selected = access,
-                    onSelect = { if (it != access) select(it) })
-                else {
-                    Hint("Currently unavailable · ${if (access == Access.View) "View only" else "Refresh allowed"}")
-                    QdButton(if (workspace) "Stop sharing unavailable workspace" else "Stop sharing unavailable account",
-                        { select(Access.Off) }, variant = QdButtonVariant.Secondary, size = QdButtonSize.Small)
+    }
+    val groups = raw.groupBy { Triple(it.provider, it.workspace, it.secondaryLabel?.lowercase()) }
+    return raw.map { item ->
+        val group = groups.getValue(Triple(item.provider, item.workspace, item.secondaryLabel?.lowercase()))
+        if (group.size <= 1) item else {
+            val suffix = "#${item.key.accountId.hashCode().toUInt().toString(16).padStart(4, '0').take(4).uppercase()}"
+            val sub = if (item.secondaryLabel.isNullOrBlank()) suffix else "${item.secondaryLabel} · $suffix"
+            item.copy(secondaryLabel = sub)
+        }
+    }
+}
+
+/** Compact checklist shown only when the user opts into selecting specific accounts to sync. */
+@Composable
+internal fun ShareableAccountChecklist(
+    items: List<ShareableItem>,
+    policy: SharePolicy,
+    onToggle: (AccountKey, Boolean) -> Unit,
+) {
+    val colors = QdTheme.colors
+    val spacing = QdTheme.spacing
+    if (items.isEmpty()) {
+        Hint(stringResource(Res.string.sync_share_selected_empty))
+        return
+    }
+    QdSurfaceGroup(background = colors.backgroundElevated, shape = QdTheme.shapes.sm) {
+        items.forEachIndexed { index, item ->
+            key(item.key, item.workspace) {
+                if (index > 0) QdDivider()
+                val checked = if (item.workspace) item.key in policy.selectedWorkspaces else item.key in policy.selectedAccounts
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Checkbox) { onToggle(item.key, item.workspace) }
+                        .padding(horizontal = spacing.md, vertical = spacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                ) {
+                    QdProviderAvatar(item.provider, size = QdTheme.sizing.iconLg)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.xxs)) {
+                        Text(
+                            text = item.secondaryLabel ?: item.primaryLabel,
+                            style = QdTheme.typography.bodyMedium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (item.secondaryLabel != null) {
+                            Text(
+                                text = item.primaryLabel,
+                                style = QdTheme.typography.caption,
+                                color = colors.textTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    QdCheckbox(checked = checked)
                 }
             }
         }

@@ -1,11 +1,5 @@
 package saien.quotadog
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
@@ -18,7 +12,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -39,7 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -74,12 +66,14 @@ import saien.quotadog.app.components.QdButtonSize
 import saien.quotadog.app.components.QdButtonVariant
 import saien.quotadog.app.components.QdCard
 import saien.quotadog.app.components.QdCloseIcon
+import saien.quotadog.app.components.QdDivider
 import saien.quotadog.app.components.QdIconButton
 import saien.quotadog.app.components.QdPlanLabel
 import saien.quotadog.app.components.QdProgressBar
 import saien.quotadog.app.components.QdProviderAvatar
-import saien.quotadog.app.components.QdRefreshIcon
+import saien.quotadog.app.components.QdRefreshIconButton
 import saien.quotadog.app.components.QdSegmentedControl
+import saien.quotadog.app.components.QdSurfaceGroup
 import saien.quotadog.app.components.QdTimestamp
 import saien.quotadog.app.components.fadingHorizontalScroll
 import saien.quotadog.app.theme.QdTheme
@@ -159,8 +153,10 @@ fun main() = application {
                 store = store,
                 manageBackgroundEffects = false,
                 versionLabel = "v${desktopMetadata.version} (${desktopMetadata.sequence})",
-                platformSettings = { hostSharing?.settings?.invoke(); updater?.let { DesktopUpdateSettings(it) } },
+                platformSettings = updater?.let { activeUpdater -> { DesktopUpdateSettings(activeUpdater) } },
+                syncEntry = hostSharing?.syncEntry,
                 syncPeers = hostSharing?.peers.orEmpty(),
+                hostSyncContent = hostSharing?.let { sharing -> { _ -> sharing.overlay() } },
                 revealActionsOnHover = true,
             )
         }
@@ -499,19 +495,14 @@ internal fun QuotaDogTrayPanelContent(
                         )
                     }
                 }
-                QdIconButton(
+                QdRefreshIconButton(
+                    busy = refreshBusy,
                     onClick = onRefresh,
                     enabled = refreshEnabled,
-                    diameter = 28.dp,
-                ) {
-                    val rotation = rememberTrayRefreshRotation(active = refreshBusy)
-                    QdRefreshIcon(
-                        tint = colors.textSecondary,
-                        size = 15.dp,
-                        modifier = Modifier.rotate(rotation),
-                    )
-                }
-                QdIconButton(onClick = onClose, diameter = 28.dp) {
+                    diameter = QdTheme.sizing.actionRegular,
+                    iconSize = 15.dp,
+                )
+                QdIconButton(onClick = onClose, diameter = QdTheme.sizing.actionRegular) {
                     QdCloseIcon(tint = colors.textSecondary, size = 15.dp)
                 }
             }
@@ -553,22 +544,9 @@ internal fun QuotaDogTrayPanelContent(
                         }
                         DashboardLayout.Compact, DashboardLayout.FoldFull -> visibleAccounts.forEach { denseAccount(it) }
                         // One line is a single bordered list, as in the main window.
-                        DashboardLayout.OneLine -> Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(QdTheme.shapes.md)
-                                .background(colors.surface)
-                                .border(1.dp, colors.border, QdTheme.shapes.md),
-                        ) {
+                        DashboardLayout.OneLine -> QdSurfaceGroup(background = colors.surface) {
                             visibleAccounts.forEachIndexed { index, account ->
-                                if (index > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(1.dp)
-                                            .background(colors.border),
-                                    )
-                                }
+                                if (index > 0) QdDivider()
                                 denseAccount(account)
                             }
                         }
@@ -698,20 +676,14 @@ private fun TrayAccountCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (showRefresh) {
-                            QdIconButton(
+                            QdRefreshIconButton(
+                                busy = account.busy,
                                 onClick = onRefresh,
-                                enabled = !account.busy,
                                 diameter = 18.dp,
+                                iconSize = QdTheme.sizing.iconXs,
                                 hoverColor = Color.Transparent,
                                 pressedColor = Color.Transparent,
-                            ) {
-                                val rotation = rememberTrayRefreshRotation(active = account.busy)
-                                QdRefreshIcon(
-                                    tint = colors.textSecondary,
-                                    size = 12.dp,
-                                    modifier = Modifier.rotate(rotation),
-                                )
-                            }
+                            )
                         }
                     }
                 }
@@ -784,19 +756,14 @@ private fun TrayDenseAccount(
                             reserveSpace = layout == DashboardLayout.OneLine,
                         )
                         // Hidden rather than removed, so the header does not shift on hover.
-                        QdIconButton(
+                        QdRefreshIconButton(
+                            busy = account.busy,
                             onClick = onRefresh,
-                            enabled = refreshable && !account.busy,
+                            enabled = refreshable,
                             diameter = CompactActionSize,
+                            iconSize = QdTheme.sizing.iconSm,
                             modifier = Modifier.alpha(if (refreshable && (hovered || account.busy)) 1f else 0f),
-                        ) {
-                            val rotation = rememberTrayRefreshRotation(active = account.busy)
-                            QdRefreshIcon(
-                                tint = colors.textSecondary,
-                                size = 14.dp,
-                                modifier = Modifier.rotate(rotation),
-                            )
-                        }
+                        )
                     }
                 },
             )
@@ -948,21 +915,6 @@ private fun TrayResetCreditsRow(summary: CodexResetSummary) {
 private const val TRAY_ACCOUNT_LIMIT = 6
 private const val EXHAUSTED_ACCOUNT_ALPHA = 0.5f
 private val TRAY_OPEN_AUTO_REFRESH_THRESHOLD = 10.minutes
-
-@Composable
-private fun rememberTrayRefreshRotation(active: Boolean): Float {
-    if (!active) return 0f
-    val transition = rememberInfiniteTransition()
-    val rotation by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-    )
-    return rotation
-}
 
 private fun shouldAutoRefreshOnTrayOpen(refreshableAccounts: List<AccountUiState>): Boolean {
     if (refreshableAccounts.isEmpty()) return false
@@ -1137,14 +1089,7 @@ private fun AccountUiState.trayEmptyLabel(): String {
 }
 
 @Composable
-private fun UsageWindow.trayUsageFill(): Color {
-    val colors = QdTheme.colors
-    return when {
-        usedRatio >= 0.9 -> colors.danger
-        usedRatio >= 0.7 -> colors.warning
-        else -> colors.meter
-    }
-}
+private fun UsageWindow.trayUsageFill(): Color = QdTheme.colors.quotaFill(usedRatio)
 
 private fun UsageWindow.trayWindowLabel(): String = when (id) {
     "primary", "five_hour" -> "Session"

@@ -183,3 +183,21 @@ actual fun platformDebugLog(message: String) {
     // Intentionally disabled by default so account identifiers and provider errors do not
     // end up in system logs in public builds.
 }
+
+actual fun defaultDeviceName(): String {
+    val context = AndroidPlatformContext.applicationContext
+    val globalName = context?.let {
+        runCatching {
+            android.provider.Settings.Global.getString(it.contentResolver, android.provider.Settings.Global.DEVICE_NAME)
+        }.getOrNull()?.trim()?.takeIf { name -> name.isNotEmpty() }
+    }
+    if (globalName != null) return globalName.take(48)
+    val model = android.os.Build.MODEL.orEmpty().trim()
+    val manufacturer = android.os.Build.MANUFACTURER.orEmpty().trim()
+    val combined = when {
+        model.isEmpty() -> "Android"
+        manufacturer.isEmpty() || model.startsWith(manufacturer, ignoreCase = true) -> model
+        else -> "$manufacturer $model"
+    }
+    return combined.take(48)
+}

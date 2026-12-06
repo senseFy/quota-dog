@@ -2,6 +2,7 @@ package saien.quotadog.app
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.Text
@@ -13,22 +14,34 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.datetime.Instant
+import org.jetbrains.compose.resources.stringResource
+import quotadog.composeapp.generated.resources.*
 import saien.quotadog.AccountUiState
 import saien.quotadog.AuthState
 import saien.quotadog.DashboardLayout
 import saien.quotadog.ProviderId
 import saien.quotadog.ProviderUsageSnapshot
 import saien.quotadog.UsageDisplayMode
+import saien.quotadog.app.components.QdBadge
+import saien.quotadog.app.components.QdBanner
 import saien.quotadog.app.components.QdButton
 import saien.quotadog.app.components.QdButtonSize
 import saien.quotadog.app.components.QdButtonVariant
+import saien.quotadog.app.components.QdInfoIcon
+import saien.quotadog.app.components.QdMenuAction
+import saien.quotadog.app.components.QdOverflowMenu
 import saien.quotadog.app.components.QdPlanLabel
 import saien.quotadog.app.components.QdProgressBar
 import saien.quotadog.app.components.QdProviderAvatar
+import saien.quotadog.app.components.QdRefreshIconButton
+import saien.quotadog.app.components.QdSurfaceGroup
 import saien.quotadog.app.components.QdTimestamp
 import saien.quotadog.app.theme.QdTheme
+import saien.quotadog.app.theme.QdTone
+import saien.quotadog.displayPlanLabel
 import saien.quotadog.exactLocalTimeLabel
 import saien.quotadog.formatDevinDollars
 import saien.quotadog.hostsync.Access
@@ -37,7 +50,6 @@ import saien.quotadog.hostsync.QuotaDetails
 import saien.quotadog.hostsync.QuotaReading
 import saien.quotadog.hostsync.QuotaWindow
 import saien.quotadog.hostsync.SourceStatus
-import saien.quotadog.hostsync.localSourceLabel
 import saien.quotadog.hostsync.toQuotaReading
 import kotlin.math.roundToInt
 
@@ -50,37 +62,95 @@ internal fun RemoteSourceContent(
     showRefresh: Boolean = true,
     trailing: @Composable () -> Unit = {},
 ) {
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(QdTheme.spacing.sm)) {
-        SourceHeader(source.card.provider, source.fullLabel, source.card.access == Access.View, trailing)
-        if (source.uncertainOnly) Hint("Unverified source time · No trusted reading yet")
-        SharedObservation(source.reading, mode, layout)
+    val spacing = QdTheme.spacing
+    val sizing = QdTheme.sizing
+    val subtitle = if (source.hasReadableLabel) source.label else source.peer.label
+    val originNote = if (source.hasReadableLabel) stringResource(Res.string.quota_synced_from, source.peer.label) else null
+
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
+        SourceHeader(
+            provider = source.card.provider,
+            subtitle = subtitle,
+            plan = source.reading?.plan?.label,
+            viewOnly = source.card.access == Access.View,
+            trailing = {
+                if (showRefresh && source.refreshable) {
+                    QdRefreshIconButton(
+                        busy = source.busy,
+                        onClick = source::refresh,
+                        contentDescription = source.peer.refreshLabel,
+                        diameter = sizing.actionRegular,
+                        iconSize = sizing.iconMd,
+                    )
+                }
+                trailing()
+            },
+        )
+        if (source.uncertainOnly) {
+            QdBanner(message = stringResource(Res.string.quota_clock_unverified), tone = QdTone.Warning, compact = true)
+        }
+        SharedObservation(source.reading, mode, layout, originNote = originNote)
         RemoteStatus(source)
-        if (source.clockWarning) Hint(CLOCK_WARNING)
-        if (showRefresh && source.refreshable) QdButton(if (source.busy) "Refreshing…" else source.peer.refreshLabel, source::refresh,
-            enabled = !source.busy, variant = QdButtonVariant.Secondary, size = QdButtonSize.Small)
+        if (source.clockWarning) {
+            QdBanner(message = stringResource(Res.string.quota_clock_diff), tone = QdTone.Warning, compact = true)
+        }
     }
 }
 
-private const val CLOCK_WARNING = "Device clocks differ · Check the time on both devices."
-private val RemoteSource.fullLabel get() = "${peer.label} · $label"
-
 @Composable
-private fun SourceHeader(provider: ProviderId, label: String, viewOnly: Boolean, trailing: @Composable () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(QdTheme.spacing.sm)) {
-        QdProviderAvatar(provider, size = 20.dp)
-        Column(Modifier.weight(1f)) {
-            Text(provider.displayName, style = QdTheme.typography.titleMedium, color = QdTheme.colors.textPrimary)
-            Hint(label)
+private fun SourceHeader(
+    provider: ProviderId,
+    subtitle: String,
+    plan: String?,
+    viewOnly: Boolean,
+    trailing: @Composable () -> Unit,
+) {
+    val colors = QdTheme.colors
+    val spacing = QdTheme.spacing
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+    ) {
+        QdProviderAvatar(provider, size = QdTheme.sizing.avatarMd)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.xxs)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            ) {
+                Text(
+                    text = provider.displayName,
+                    style = QdTheme.typography.caption,
+                    color = colors.textTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (plan != null) QdPlanLabel(plan)
+                if (viewOnly) QdBadge(text = stringResource(Res.string.quota_view_only), tone = QdTone.Neutral)
+            }
+            Text(
+                text = subtitle,
+                style = QdTheme.typography.titleMedium,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        if (viewOnly) QdPlanLabel("View only")
         trailing()
     }
 }
 
 @Composable
-private fun SharedObservation(reading: QuotaReading?, mode: UsageDisplayMode, layout: DashboardLayout) {
-    if (reading == null) { Hint("Waiting for first reading"); return }
-    reading.plan?.let { QdPlanLabel(it.label) }
+private fun SharedObservation(
+    reading: QuotaReading?,
+    mode: UsageDisplayMode,
+    layout: DashboardLayout,
+    originNote: String? = null,
+) {
+    if (reading == null) {
+        Hint(stringResource(Res.string.quota_waiting))
+        return
+    }
     val windows = reading.windows
     var expanded by remember(layout) { mutableStateOf(false) }
     val fold = windows.size > 1 && (layout == DashboardLayout.OneLine ||
@@ -88,91 +158,187 @@ private fun SharedObservation(reading: QuotaReading?, mode: UsageDisplayMode, la
     val shown = if (fold && !expanded) listOf(windows.maxBy { it.used ?: -1.0 }) else windows
     for (window in shown) SharedWindowRow(window, mode)
     ReadingAmounts(reading)
-    if (fold) QdButton(if (expanded) "Show less" else "Show all ${windows.size} windows", { expanded = !expanded },
-        variant = QdButtonVariant.Ghost, size = QdButtonSize.Small)
-    ReadingTime("Collected · ", Instant.fromEpochMilliseconds(reading.collectedAt))
+    if (fold) {
+        QdButton(
+            text = if (expanded) stringResource(Res.string.quota_show_less) else stringResource(Res.string.quota_show_all_windows, windows.size),
+            onClick = { expanded = !expanded },
+            variant = QdButtonVariant.Ghost,
+            size = QdButtonSize.Small,
+        )
+    }
+    val collected = Instant.fromEpochMilliseconds(reading.collectedAt)
+    QdTimestamp(collected) {
+        val stamp = collected.exactLocalTimeLabel().substringBefore('\n')
+        val footer = listOfNotNull(originNote, stringResource(Res.string.quota_updated_at, stamp)).joinToString(" · ")
+        Text(footer, style = QdTheme.typography.caption, color = QdTheme.colors.textTertiary)
+    }
 }
 
 @Composable
 private fun RemoteStatus(source: RemoteSource) {
     val notice = when (source.card.status) {
         SourceStatus.Ready -> null
-        SourceStatus.LoginRequired -> "Sign-in required on the source device"
-        SourceStatus.RateLimited -> "Provider rate limit reached on the source device"
-        SourceStatus.Failed -> "Collection failed on the source device"
+        SourceStatus.LoginRequired -> stringResource(Res.string.quota_problem_computer_signin)
+        SourceStatus.RateLimited -> stringResource(Res.string.quota_problem_computer_limited)
+        SourceStatus.Failed -> stringResource(Res.string.quota_problem_computer_failed)
     }
-    if (notice != null) Hint(if (source.reading != null) "$notice · Last reading shown" else notice)
-    if (!source.peer.online) Hint(if (source.reading == null) "Source offline" else "Source offline · Last reading kept on this device")
+    if (notice != null) QdBanner(message = notice, tone = QdTone.Warning, compact = true)
+    if (!source.peer.online) {
+        QdBanner(
+            message = stringResource(Res.string.quota_status_offline) +
+                if (source.reading != null) " · ${source.peer.label}" else "",
+            tone = QdTone.Warning,
+            compact = true,
+        )
+    }
 }
 
 @Composable
 private fun SharedWindowRow(window: QuotaWindow, mode: UsageDisplayMode) {
+    val colors = QdTheme.colors
     val used = window.used
     val displayed = used?.let { if (mode == UsageDisplayMode.Used) it else 1.0 - it }
     val amount = when {
-        window.unlimited -> "Unlimited"
-        displayed == null -> "Not reported"
-        else -> "${(100 * displayed).roundToInt()}% ${if (mode == UsageDisplayMode.Used) "used" else "left"}"
+        window.unlimited -> stringResource(Res.string.quota_unlimited)
+        displayed == null -> stringResource(Res.string.quota_not_reported)
+        else -> stringResource(
+            if (mode == UsageDisplayMode.Used) Res.string.quota_used_pct else Res.string.quota_left_pct,
+            (100 * displayed).roundToInt(),
+        )
     }
     Column(verticalArrangement = Arrangement.spacedBy(QdTheme.spacing.xxs)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(QdTheme.spacing.sm)) {
-            Text(window.label, modifier = Modifier.weight(1f), style = QdTheme.typography.labelLarge, color = QdTheme.colors.textPrimary)
-            Text(amount, style = QdTheme.typography.numeric, color = QdTheme.colors.textPrimary)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(QdTheme.spacing.sm),
+        ) {
+            Text(
+                text = window.label,
+                modifier = Modifier.weight(1f),
+                style = QdTheme.typography.labelLarge,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = amount,
+                style = QdTheme.typography.numeric.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.quotaValue(used),
+            )
         }
-        if (used != null && displayed != null) QdProgressBar(displayed.toFloat(), fill = when {
-            used >= 0.9 -> QdTheme.colors.danger
-            used >= 0.7 -> QdTheme.colors.warning
-            else -> QdTheme.colors.meter
-        })
-        window.resetsAt?.let { ReadingTime("Resets · ", Instant.fromEpochMilliseconds(it)) }
+        if (used != null && displayed != null) {
+            QdProgressBar(progress = displayed.toFloat(), fill = colors.quotaFill(used))
+        }
+        window.resetsAt?.let { resetMs ->
+            val time = Instant.fromEpochMilliseconds(resetMs)
+            QdTimestamp(time) {
+                Text(
+                    text = stringResource(Res.string.quota_reset_label, time.exactLocalTimeLabel().substringBefore('\n')),
+                    style = QdTheme.typography.caption,
+                    color = colors.textTertiary,
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun ReadingAmounts(reading: QuotaReading) {
     val details = reading.details
-    if (details is QuotaDetails.Devin) Hint("Extra balance · ${formatDevinDollars(details.extraUsd, "USD ")}")
+    if (details is QuotaDetails.Devin) Hint(stringResource(Res.string.quota_extra_balance, formatDevinDollars(details.extraUsd, "USD ")))
     else reading.detailLines().forEach { Hint(it) }
 }
 
-@Composable
-private fun ReadingTime(prefix: String, time: Instant) {
-    QdTimestamp(time) { Hint(prefix + time.exactLocalTimeLabel().substringBefore('\n')) }
-}
-
 /** The face is one observation, never a splice of the latest windows and balances. Source details
- * expose other observations without introducing secondary refresh buttons that bypass routing. */
+ * stay tucked inside the overflow menu unless explicitly opened. */
 @Composable
 internal fun MergedAccountContent(
-    row: DashboardAccount.Local, mode: UsageDisplayMode, layout: DashboardLayout, projected: Boolean,
-    onLocalRefresh: (AccountUiState) -> Unit, trailing: @Composable () -> Unit = {}, localManagement: @Composable () -> Unit = {},
+    row: DashboardAccount.Local,
+    mode: UsageDisplayMode,
+    layout: DashboardLayout,
+    projected: Boolean,
+    onLocalRefresh: (AccountUiState) -> Unit,
+    trailing: @Composable () -> Unit = {},
+    localManagement: @Composable () -> Unit = {},
 ) {
+    val colors = QdTheme.colors
+    val spacing = QdTheme.spacing
+    val sizing = QdTheme.sizing
     var expanded by remember { mutableStateOf(false) }
     val selected = row.displayedRemote
-    val localLabel = "This device · ${row.account.accountKey.localSourceLabel()}"
     val target = row.refreshTarget()
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(QdTheme.spacing.sm)) {
-        SourceHeader(row.provider, selected?.fullLabel ?: localLabel, selected?.card?.access == Access.View, trailing)
+    val subtitle = row.account.accountSubtitle() ?: selected?.label ?: stringResource(Res.string.quota_this_device)
+    val plan = selected?.trustedReading?.plan?.label ?: row.localObservation?.displayPlanLabel()
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
+        SourceHeader(
+            provider = row.provider,
+            subtitle = subtitle,
+            plan = plan,
+            viewOnly = selected?.card?.access == Access.View && target == null,
+            trailing = {
+                if (target != null) {
+                    val targetLabel = if (target is DashboardRefresh.Here) stringResource(Res.string.phone_refresh_here) else target.label
+                    QdRefreshIconButton(
+                        busy = row.busy,
+                        onClick = { target.run(onLocalRefresh) },
+                        contentDescription = targetLabel,
+                        diameter = sizing.actionRegular,
+                        iconSize = sizing.iconMd,
+                    )
+                }
+                QdOverflowMenu(
+                    actions = listOf(
+                        QdMenuAction(
+                            label = stringResource(
+                                if (expanded) Res.string.quota_hide_source_details else Res.string.quota_source_details,
+                            ),
+                            icon = { tint, size -> QdInfoIcon(tint = tint, size = size) },
+                            onClick = { expanded = !expanded },
+                        ),
+                    ),
+                    contentDescription = stringResource(Res.string.more_actions),
+                    diameter = sizing.actionRegular,
+                    iconSize = sizing.iconMd,
+                )
+                trailing()
+            },
+        )
         if (selected != null) {
-            SharedObservation(selected.trustedReading, mode, layout)
+            SharedObservation(
+                reading = selected.trustedReading,
+                mode = mode,
+                layout = layout,
+                originNote = stringResource(Res.string.quota_synced_from, selected.peer.label),
+            )
             RemoteStatus(selected)
-        } else LocalObservation(row.localObservation, mode, projected)
-        if (row.localClockWarning || row.copies.any { it.clockWarning }) {
-            Hint(if (row.collectedAt == null) "$CLOCK_WARNING No trusted collection time yet." else "$CLOCK_WARNING Showing the last trusted reading.")
+        } else {
+            LocalObservation(row.localObservation, mode, projected)
         }
-        if (target is DashboardRefresh.There && target.source.key != selected?.key) Hint("Refresh source · ${target.source.fullLabel}")
-        if (target != null) QdButton(if (row.busy) "Refreshing…" else target.label, { target.run(onLocalRefresh) },
-            enabled = !row.busy, variant = QdButtonVariant.Secondary, size = QdButtonSize.Small)
-        else Hint(if (row.account.authState == AuthState.RateLimited) "Rate limited on this device · No request sent to another source"
-            else "No source available to refresh")
-        QdButton(if (expanded) "Hide source details" else "Source details (${row.copies.size + 1})", { expanded = !expanded },
-            variant = QdButtonVariant.Ghost, size = QdButtonSize.Small)
+        if (row.localClockWarning || row.copies.any { it.clockWarning }) {
+            QdBanner(message = stringResource(Res.string.quota_clock_diff), tone = QdTone.Warning, compact = true)
+        }
+        if (target == null && row.account.authState == AuthState.RateLimited) {
+            QdBanner(message = stringResource(Res.string.quota_rate_limited_no_peer), tone = QdTone.Warning, compact = true)
+        }
         if (expanded) {
-            SourceHeader(row.provider, localLabel, false) {}
-            if (selected != null) LocalObservation(row.localObservation, mode, projected)
-            localManagement()
-            for (source in row.copies) key(source.key) {
-                if (source.key != selected?.key) RemoteSourceContent(source, mode, DashboardLayout.Cards, showRefresh = false)
+            QdSurfaceGroup(
+                shape = QdTheme.shapes.sm,
+                padding = PaddingValues(spacing.md),
+                spacedBy = spacing.sm,
+            ) {
+                Text(
+                    text = stringResource(Res.string.quota_this_device),
+                    style = QdTheme.typography.labelLarge,
+                    color = colors.textPrimary,
+                )
+                if (selected != null) LocalObservation(row.localObservation, mode, projected)
+                localManagement()
+                for (source in row.copies) key(source.key) {
+                    if (source.key != selected?.key) {
+                        RemoteSourceContent(source, mode, DashboardLayout.Cards, showRefresh = false)
+                    }
+                }
             }
         }
     }
@@ -180,23 +346,18 @@ internal fun MergedAccountContent(
 
 @Composable
 private fun LocalObservation(snapshot: ProviderUsageSnapshot?, mode: UsageDisplayMode, projected: Boolean) {
-    if (snapshot == null) { Hint("Waiting for first reading"); return }
+    if (snapshot == null) {
+        Hint(stringResource(Res.string.quota_waiting))
+        return
+    }
     snapshot.windows.forEach { UsageWindowRow(it, mode, projected) }
     snapshot.toQuotaReading()?.let { ReadingAmounts(it) }
-    ReadingTime("Collected · ", snapshot.collectedAt)
-}
-
-@Composable
-internal fun LocalSourceDetails(account: AccountUiState) {
-    var expanded by remember { mutableStateOf(false) }
-    Hint("This device · ${account.accountKey.localSourceLabel()}")
-    QdButton(if (expanded) "Hide source details" else "Source details", { expanded = !expanded },
-        variant = QdButtonVariant.Ghost, size = QdButtonSize.Small)
-    if (expanded) {
-        val snapshot = account.snapshot
-        if (snapshot == null) Hint("Waiting for first reading") else {
-            ReadingTime(if (snapshot.stale) "Cached · " else "Collected on this device · ", snapshot.collectedAt)
-            snapshot.toQuotaReading()?.let { ReadingAmounts(it) }
-        }
+    QdTimestamp(snapshot.collectedAt) {
+        val stamp = snapshot.collectedAt.exactLocalTimeLabel().substringBefore('\n')
+        Text(
+            text = stringResource(Res.string.quota_updated_at, stamp),
+            style = QdTheme.typography.caption,
+            color = QdTheme.colors.textTertiary,
+        )
     }
 }

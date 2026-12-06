@@ -43,12 +43,14 @@ fun QdBottomSheet(
 ) {
     val spacing = QdTheme.spacing
     val colors = QdTheme.colors
+    val motion = QdTheme.motion
+    val sizing = QdTheme.sizing
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isDesktop = maxWidth >= 720.dp
+        val isDesktop = maxWidth >= sizing.modalDesktopBreakpoint
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(animationSpec = tween(180)),
-            exit = fadeOut(animationSpec = tween(180)),
+            enter = fadeIn(animationSpec = tween(motion.normalMs)),
+            exit = fadeOut(animationSpec = tween(motion.normalMs)),
         ) {
             Box(
                 modifier = Modifier
@@ -64,14 +66,14 @@ fun QdBottomSheet(
         AnimatedVisibility(
             visible = visible,
             enter = if (isDesktop) {
-                fadeIn(animationSpec = tween(180))
+                fadeIn(animationSpec = tween(motion.normalMs))
             } else {
-                slideInVertically(animationSpec = tween(220)) { it } + fadeIn(animationSpec = tween(220))
+                slideInVertically(animationSpec = tween(motion.slowMs)) { it } + fadeIn(animationSpec = tween(motion.slowMs))
             },
             exit = if (isDesktop) {
-                fadeOut(animationSpec = tween(160))
+                fadeOut(animationSpec = tween(motion.normalMs))
             } else {
-                slideOutVertically(animationSpec = tween(180)) { it } + fadeOut(animationSpec = tween(180))
+                slideOutVertically(animationSpec = tween(motion.normalMs)) { it } + fadeOut(animationSpec = tween(motion.normalMs))
             },
             modifier = Modifier.align(if (isDesktop) Alignment.Center else Alignment.BottomCenter),
         ) {

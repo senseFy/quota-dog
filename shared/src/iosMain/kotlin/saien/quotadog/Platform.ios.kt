@@ -233,6 +233,9 @@ actual fun platformDebugLog(message: String) {
     // end up in device logs in public builds.
 }
 
+actual fun defaultDeviceName(): String =
+    platform.UIKit.UIDevice.currentDevice.name.trim().ifEmpty { "iPhone" }.take(48)
+
 private object Sha256 {
     private val k = intArrayOf(
         0x428a2f98, 0x71374491, -0x4a3f0431, -0x164a245b, 0x3956c25b, 0x59f111f1, -0x6dc07d5c, -0x54e3a12b,

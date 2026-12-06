@@ -305,4 +305,55 @@ class QuotaReadingTest {
         assertFailsWith<IllegalArgumentException> { w.copy(durationSeconds = -10) }
         assertFailsWith<IllegalArgumentException> { w.copy(unlimited = true) }
     }
+
+    @Test fun syncMetadataFieldsAreSanitizedAndOmittedWhenUnsetForWireCompatibility() {
+        val ref = "cd".repeat(16)
+        val bare = Msg.Sources(1, listOf(SharedSource(ref, ProviderId.CODEX, Access.Refresh)), now.toEpochMilliseconds())
+        val bareWire = syncJson.encodeToString<Msg>(bare)
+        assertFalse("deviceName" in bareWire, bareWire)
+        assertFalse("\"label\"" in bareWire, bareWire)
+
+        val rich = Msg.Sources(
+            revision = 1,
+            entries = listOf(SharedSource(ref, ProviderId.CODEX, Access.Refresh, label = "  alice@work.com\n\u0007 ")),
+            now = now.toEpochMilliseconds(),
+            deviceName = "\tStudio Mac\r\n",
+        )
+        val decoded = syncJson.decodeFromString<Msg>(syncJson.encodeToString<Msg>(rich)) as Msg.Sources
+        val cache = ReceivedShares().manifest(decoded, now.toEpochMilliseconds())
+        assertEquals("Studio Mac", cache.deviceName)
+        assertEquals("alice@work.com", cache.cards.single().label)
+
+        // Same revision with enriched metadata updates label and deviceName without rejection.
+        val enriched = ReceivedShares().manifest(bare, now.toEpochMilliseconds()).manifest(decoded, now.toEpochMilliseconds())
+        assertEquals("Studio Mac", enriched.deviceName)
+        assertEquals("alice@work.com", enriched.cards.single().label)
+    }
+
+    @Test fun unifiedSharePolicyEvaluatesModesAndWorkspacesCleanly() {
+        val codex = AccountKey(ProviderId.CODEX, "codex-1")
+        val amp = AccountKey(ProviderId.AMP, "amp-1")
+
+        val allRefresh = SharePolicy(mode = ShareMode.All, access = Access.Refresh)
+        assertEquals(Access.Refresh, allRefresh.accessFor(codex, false))
+        assertEquals(Access.Refresh, allRefresh.accessFor(amp, true))
+
+        val allView = SharePolicy(mode = ShareMode.All, access = Access.View, includeWorkspaces = false)
+        assertEquals(Access.View, allView.accessFor(codex, false))
+        assertEquals(Access.Off, allView.accessFor(amp, true))
+
+        val selected = SharePolicy(
+            mode = ShareMode.Selected,
+            access = Access.Refresh,
+            selectedAccounts = setOf(codex),
+            selectedWorkspaces = setOf(amp),
+        )
+        assertEquals(Access.Refresh, selected.accessFor(codex, false))
+        assertEquals(Access.Off, selected.accessFor(amp, false))
+        assertEquals(Access.Refresh, selected.accessFor(amp, true))
+
+        val off = SharePolicy(mode = ShareMode.Off, access = Access.Refresh)
+        assertEquals(Access.Off, off.accessFor(codex, false))
+        assertEquals(Access.Off, off.accessFor(amp, true))
+    }
 }

@@ -172,3 +172,31 @@ actual fun platformDebugLog(message: String) {
     // Intentionally disabled by default so account identifiers and provider errors do not
     // end up in stdout in public builds.
 }
+
+private val cachedDesktopDeviceName: String by lazy {
+    val os = System.getProperty("os.name").orEmpty()
+    if (os.contains("Mac", ignoreCase = true)) {
+        val computerName = runCatching {
+            val process = ProcessBuilder("scutil", "--get", "ComputerName").start()
+            val finished = process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                null
+            } else if (process.exitValue() == 0) {
+                process.inputStream.bufferedReader().readText().trim().takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+        }.getOrNull()
+        if (!computerName.isNullOrBlank()) return@lazy computerName.take(48)
+    }
+    val host = runCatching {
+        java.net.InetAddress.getLocalHost().hostName
+            ?.substringBefore(".local")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals("localhost", ignoreCase = true) }
+    }.getOrNull()
+    (host ?: if (os.contains("Mac", ignoreCase = true)) "My Mac" else "My Computer").take(48)
+}
+
+actual fun defaultDeviceName(): String = cachedDesktopDeviceName

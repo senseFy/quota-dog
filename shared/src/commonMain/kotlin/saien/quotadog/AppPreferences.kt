@@ -63,6 +63,15 @@ class AppPreferences(
     private val _dashboardLayout = MutableStateFlow(loadDashboardLayout())
     val dashboardLayout: StateFlow<DashboardLayout> = _dashboardLayout
 
+    private val _syncDeviceName = MutableStateFlow(loadSyncDeviceName())
+    val syncDeviceName: StateFlow<String> = _syncDeviceName
+
+    private val _peerAliasesVersion = MutableStateFlow(0)
+    val peerAliasesVersion: StateFlow<Int> = _peerAliasesVersion
+
+    private val _phoneAliasesVersion = MutableStateFlow(0)
+    val phoneAliasesVersion: StateFlow<Int> = _phoneAliasesVersion
+
     fun setThemeMode(mode: ThemeMode) {
         settings.putString(KEY_THEME, mode.name)
         _themeMode.value = mode
@@ -118,6 +127,28 @@ class AppPreferences(
         _dashboardLayout.value = layout
     }
 
+    fun setSyncDeviceName(name: String) {
+        val cleaned = name.trim().take(48)
+        if (cleaned.isEmpty()) {
+            settings.remove(KEY_SYNC_DEVICE_NAME)
+            _syncDeviceName.value = defaultDeviceName()
+        } else {
+            settings.putString(KEY_SYNC_DEVICE_NAME, cleaned)
+            _syncDeviceName.value = cleaned
+        }
+    }
+
+    fun peerAlias(peerId: String): String? = settings.getStringOrNull(peerAliasKey(peerId))
+
+    fun setPeerAlias(peerId: String, alias: String) {
+        val key = peerAliasKey(peerId)
+        val cleaned = alias.trim().take(48)
+        if (cleaned.isEmpty()) settings.remove(key) else settings.putString(key, cleaned)
+        _peerAliasesVersion.value += 1
+    }
+
+    private fun peerAliasKey(peerId: String) = "peer_alias_" + base64UrlNoPadding(sha256(peerId.encodeToByteArray()))
+
     // A local record or an incoming grant from one pairing, never an email or a match tag.
     fun phoneAlias(source: String): String? = settings.getStringOrNull(phoneAliasKey(source))
 
@@ -125,6 +156,7 @@ class AppPreferences(
         val key = phoneAliasKey(source)
         val name = alias.trim().take(48)
         if (name.isEmpty()) settings.remove(key) else settings.putString(key, name)
+        _phoneAliasesVersion.value += 1
     }
 
     private fun phoneAliasKey(source: String) = "phone_alias_" + base64UrlNoPadding(sha256(source.encodeToByteArray()))
@@ -174,6 +206,11 @@ class AppPreferences(
         return runCatching { DashboardLayout.valueOf(raw) }.getOrDefault(DashboardLayout.Compact)
     }
 
+    private fun loadSyncDeviceName(): String {
+        val saved = settings.getStringOrNull(KEY_SYNC_DEVICE_NAME)?.trim()?.take(48)
+        return if (!saved.isNullOrEmpty()) saved else defaultDeviceName()
+    }
+
     private companion object {
         val retiredDropboxKeys = listOf(
             "cloud_sync_dropbox_token_v1",
@@ -191,5 +228,6 @@ class AppPreferences(
         const val KEY_ACCOUNT_SORT_REVERSED = "pref_account_sort_reversed"
         const val KEY_SINK_EXHAUSTED_ACCOUNTS = "pref_sink_exhausted_accounts"
         const val KEY_DASHBOARD_LAYOUT = "pref_dashboard_layout"
+        const val KEY_SYNC_DEVICE_NAME = "pref_sync_device_name"
     }
 }

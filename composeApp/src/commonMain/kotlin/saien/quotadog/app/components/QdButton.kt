@@ -50,11 +50,12 @@ fun QdButton(
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
 
+    val motion = QdTheme.motion
     val (bgRest, bgHover, bgPressed, fg, borderColor) = when (variant) {
         QdButtonVariant.Primary -> Quintet(colors.primary, colors.primaryHover, colors.primaryPressed, colors.onPrimary, Color.Transparent)
         QdButtonVariant.Secondary -> Quintet(colors.surface, colors.surfaceHover.copy(alpha = 0.35f), colors.surfaceMuted.copy(alpha = 0.55f), colors.textPrimary, colors.border)
         QdButtonVariant.Ghost -> Quintet(Color.Transparent, colors.surfaceHover.copy(alpha = 0.35f), colors.surfaceMuted.copy(alpha = 0.55f), colors.textPrimary, Color.Transparent)
-        QdButtonVariant.Danger -> Quintet(colors.danger, Color(0xFFB91C1C), Color(0xFF991B1B), Color.White, Color.Transparent)
+        QdButtonVariant.Danger -> Quintet(colors.danger, colors.dangerHover, colors.dangerPressed, colors.onDanger, Color.Transparent)
     }
 
     val target = when {
@@ -63,8 +64,8 @@ fun QdButton(
         hovered -> bgHover
         else -> bgRest
     }
-    val animatedBg by animateColorAsState(target, animationSpec = tween(120))
-    val scale by animateFloatAsState(if (pressed && enabled) 0.98f else 1f, animationSpec = tween(100))
+    val animatedBg by animateColorAsState(target, animationSpec = tween(motion.interactiveMs))
+    val scale by animateFloatAsState(if (pressed && enabled) 0.98f else 1f, animationSpec = tween(motion.fastMs))
 
     val pad = when (size) {
         QdButtonSize.Small -> PaddingValues(horizontal = spacing.md, vertical = spacing.xs)

@@ -50,6 +50,28 @@ class AppPreferencesTest {
     }
 
     @Test
+    fun syncDeviceNameAndPeerAliasesPersistAndResetToDefaults() {
+        val settings = MapSettings()
+        val prefs = AppPreferences(settings)
+        val initial = prefs.syncDeviceName.value
+        assertTrue(initial.isNotBlank())
+
+        prefs.setSyncDeviceName("  Studio MacBook Pro  ")
+        assertEquals("Studio MacBook Pro", prefs.syncDeviceName.value)
+        assertEquals("Studio MacBook Pro", AppPreferences(settings).syncDeviceName.value)
+
+        prefs.setSyncDeviceName("   ")
+        assertEquals(defaultDeviceName(), prefs.syncDeviceName.value)
+
+        prefs.setPeerAlias("peer-1", "  My iPhone  ")
+        assertEquals("My iPhone", AppPreferences(settings).peerAlias("peer-1"))
+        assertEquals(null, AppPreferences(settings).peerAlias("peer-2"))
+
+        prefs.setPeerAlias("peer-1", "")
+        assertEquals(null, AppPreferences(settings).peerAlias("peer-1"))
+    }
+
+    @Test
     fun projectedUsageDisplayDefaultsOff() {
         val preferences = AppPreferences(MapSettings())
 

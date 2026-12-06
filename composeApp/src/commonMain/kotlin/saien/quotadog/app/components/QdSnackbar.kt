@@ -71,12 +71,13 @@ fun QdSnackbarHost(controller: QdSnackbarController, modifier: Modifier = Modifi
     val visible = msg != null
     val colors = QdTheme.colors
     val tone = msg?.tone ?: QdSnackbarTone.Info
-    val (bg, fg, accent) = when (tone) {
-        QdSnackbarTone.Info -> Triple(colors.surface, colors.textPrimary, colors.primary)
-        QdSnackbarTone.Success -> Triple(colors.successSoft, colors.success, colors.success)
-        QdSnackbarTone.Warning -> Triple(colors.warningSoft, colors.warning, colors.warning)
-        QdSnackbarTone.Danger -> Triple(colors.dangerSoft, colors.danger, colors.danger)
+    val palette = when (tone) {
+        QdSnackbarTone.Info -> colors.forTone(saien.quotadog.app.theme.QdTone.Primary).copy(container = colors.surface, content = colors.textPrimary)
+        QdSnackbarTone.Success -> colors.forTone(saien.quotadog.app.theme.QdTone.Success)
+        QdSnackbarTone.Warning -> colors.forTone(saien.quotadog.app.theme.QdTone.Warning)
+        QdSnackbarTone.Danger -> colors.forTone(saien.quotadog.app.theme.QdTone.Danger)
     }
+    val (bg, fg, accent) = Triple(palette.container, palette.content, palette.accent)
     AnimatedVisibility(
         visible = visible,
         enter = slideInVertically(animationSpec = tween(160)) { it } + fadeIn(tween(160)),

@@ -24,6 +24,7 @@ fun QdEmptyState(
     icon: @Composable () -> Unit = {
         QdGaugeIcon(size = 22.dp, tint = QdTheme.colors.textSecondary)
     },
+    action: (@Composable () -> Unit)? = null,
 ) {
     val colors = QdTheme.colors
     val spacing = QdTheme.spacing
@@ -53,5 +54,10 @@ fun QdEmptyState(
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = spacing.xl),
         )
+        if (action != null) {
+            Box(modifier = Modifier.padding(top = spacing.sm)) {
+                action()
+            }
+        }
     }
 }

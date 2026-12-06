@@ -42,7 +42,19 @@ internal class LocalHost(val directory: File) : AutoCloseable {
                 tokens.save(key, OAuthTokenBundle("fixture-$tag", "", email = "owner@example.invalid", expiresAtEpochMillis = Long.MAX_VALUE, apiServerUrl = "http://127.0.0.1:18788"))
             }
         }
-        host = DesktopHost(HttpClient(Java) { followRedirects = false; install(WebSockets) { maxFrameSize = 65552 } }, identity, vault, store)
+        host = DesktopHost(
+            client = HttpClient(Java) { followRedirects = false; install(WebSockets) { maxFrameSize = 65552 } },
+            identity = identity,
+            vault = vault,
+            store = store,
+            unifiedPolicy = true,
+            deviceNameProvider = { preferences.syncDeviceName.value },
+            labelProvider = { key, workspace ->
+                store.state.value.accounts[key]?.let { account ->
+                    shareLabelFor(account, workspace, preferences.emailPrivacyMode.value)
+                }
+            },
+        )
     }
     suspend fun addProvider(provider: ProviderId, origin: String = "mac"): AccountKey {
         val key = tokens.save(provider, OAuthTokenBundle("fixture-${provider.name.lowercase()}-$origin", "", email = "owner@example.invalid",
@@ -64,9 +76,51 @@ fun main() = application {
 
 @Composable internal fun LocalHostDashboard(f: LocalHost) {
     val s by f.host.state.collectAsState()
-    App(preferences = f.preferences, store = f.store, syncPeers = s.dashboardPeers(f.host), versionLabel = "$hostSyncLabel host-sync build", hostSyncContent = {
-        HostSharingCard(s, f.store, f.preferences, f.host, null) {
-            if (s.enabled) f.host.pause() else f.host.enable()
+    var showSync by remember { mutableStateOf(true) }
+    var pendingInvite by remember { mutableStateOf(false) }
+    LaunchedEffect(s.online, pendingInvite) {
+        if (pendingInvite && s.online && s.qr == null && s.digits == null) {
+            pendingInvite = false
+            f.host.invite()
         }
-    })
+    }
+    val entry = saien.quotadog.app.SyncHeaderEntry(
+        title = "Device sync",
+        statusText = if (s.phones.isNotEmpty()) "${s.phones.size} paired" else null,
+        tone = when {
+            s.saveFailed -> saien.quotadog.app.SyncBadgeTone.Warning
+            s.online && s.phones.isNotEmpty() -> saien.quotadog.app.SyncBadgeTone.Online
+            s.phones.isNotEmpty() -> saien.quotadog.app.SyncBadgeTone.Offline
+            else -> saien.quotadog.app.SyncBadgeTone.Neutral
+        },
+        onOpen = { showSync = true },
+    )
+    App(
+        preferences = f.preferences,
+        store = f.store,
+        syncEntry = entry,
+        syncPeers = s.dashboardPeers(f.host, f.preferences, "Refresh on phone") { "Phone $it" },
+        versionLabel = "$hostSyncLabel host-sync build",
+        hostSyncContent = {
+            MacSyncModal(
+                visible = showSync,
+                state = s,
+                store = f.store,
+                preferences = f.preferences,
+                host = f.host,
+                issue = null,
+                pendingInvite = pendingInvite,
+                onStartPairing = {
+                    if (!s.enabled) f.host.enable()
+                    if (s.online) f.host.invite() else pendingInvite = true
+                },
+                onCancelPairing = {
+                    pendingInvite = false
+                    f.host.cancelInvite()
+                },
+                onToggleSync = { if (s.enabled) f.host.pause() else f.host.enable() },
+                onDismiss = { showSync = false },
+            )
+        },
+    )
 }

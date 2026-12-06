@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.io.IOException
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import saien.quotadog.AccountKey
 import saien.quotadog.ProviderUsageSnapshot
 import saien.quotadog.QuotaDogStore
@@ -18,7 +17,8 @@ class RelayTicketRejected : IOException()
 
 @Serializable private data class SavedHost(val route: String, val pin: String, val token: String,
     val revision: Long = -1, val card: SharedDevin? = null, val confirmed: Boolean = revision >= 0,
-    val incoming: ReceivedShares? = null, val outgoing: LocalShares = LocalShares()) {
+    val incoming: ReceivedShares? = null, val outgoing: LocalShares = LocalShares(),
+    val policy: SharePolicy = SharePolicy(mode = ShareMode.Off)) {
     val pair get() = digest(token.encodeToByteArray())
     val cards get() = incoming?.cards ?: listOfNotNull(card?.toCard())
 }
@@ -37,8 +37,10 @@ data class PhoneState(
     val busyRefs: Set<String> = emptySet(),
     val note: PhoneNotice = PhoneNotice.Connect,
     val pairId: String? = null,
+    val peerName: String? = null,
     val grants: Map<AccountKey, GrantPermission> = emptyMap(),
     val workspaceGrants: Map<AccountKey, GrantPermission> = emptyMap(),
+    val policy: SharePolicy = SharePolicy(mode = ShareMode.Off),
     val legacy: Boolean = false,
     val clockConflict: Boolean = false,
     // Timed-out request ID → grant ref. Kept only for this session so a late reply can settle it.
@@ -49,9 +51,16 @@ data class PhoneState(
 // independently of the sealed pairing. Neither record alone authorizes a phone-owned source.
 const val PHONE_GRANT_LIMITS = "phone-grant-limits-v1"
 
-class PhoneSync(private val client: HttpClient, private val identity: DeviceIdentity, private val vault: SyncVault) : AutoCloseable {
+class PhoneSync(
+    private val client: HttpClient,
+    private val identity: DeviceIdentity,
+    private val vault: SyncVault,
+    private var unifiedPolicy: Boolean = false,
+    private var deviceNameProvider: (() -> String?)? = null,
+    private var labelProvider: ((AccountKey, Boolean) -> String?)? = null,
+) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
-    private var saved = vault.read("host")?.let { Json.decodeFromString<SavedHost>(it) }
+    private var saved = vault.read("host")?.let { syncJson.decodeFromString<SavedHost>(it) }
     private val ui = MutableStateFlow(savedState())
     val state = ui.asStateFlow()
     private var running: Job? = null
@@ -64,18 +73,48 @@ class PhoneSync(private val client: HttpClient, private val identity: DeviceIden
 
     init {
         saved?.takeIf { it.outgoing.entries.isNotEmpty() }?.let { host ->
-            val limits = vault.read(PHONE_GRANT_LIMITS)?.let { Json.decodeFromString<Map<String, Access>>(it) }.orEmpty()
+            val limits = vault.read(PHONE_GRANT_LIMITS)?.let { syncJson.decodeFromString<Map<String, Access>>(it) }.orEmpty()
             val capped = host.outgoing.entries.mapNotNull { grant ->
                 val access = minOf(grant.access, limits[grant.ref] ?: Access.Off)
                 grant.copy(access = access).takeUnless { access == Access.Off }
             }
-            if (capped != host.outgoing.entries) saveGrants(host, LocalShares(host.outgoing.revision + 1, capped))
+            val migratedPolicy = when {
+                capped.isEmpty() -> host.policy.copy(mode = ShareMode.Off)
+                // Upgrade from 1.0.21 where outgoing grants existed before SharePolicy was persisted.
+                host.policy.mode == ShareMode.Off -> SharePolicy(
+                    mode = ShareMode.Selected,
+                    access = if (capped.all { it.access == Access.View }) Access.View else Access.Refresh,
+                    selectedAccounts = capped.filter { !it.workspace }.mapTo(mutableSetOf()) { it.key },
+                    selectedWorkspaces = capped.filter { it.workspace }.mapTo(mutableSetOf()) { it.key },
+                )
+                else -> host.policy
+            }
+            if (capped != host.outgoing.entries) {
+                saveGrants(host.copy(policy = migratedPolicy), LocalShares(host.outgoing.revision + 1, capped))
+            } else if (migratedPolicy != host.policy) {
+                saveGrants(host.copy(policy = migratedPolicy), host.outgoing)
+            }
         }
     }
 
     private fun savedState() = PhoneState(paired = saved?.confirmed == true, cards = saved?.cards.orEmpty(),
-        pairId = saved?.pair, grants = saved?.outgoing?.permissions(false).orEmpty(), workspaceGrants = saved?.outgoing?.permissions(true).orEmpty(),
+        pairId = saved?.pair, peerName = saved?.incoming?.deviceName,
+        grants = saved?.outgoing?.permissions(false).orEmpty(), workspaceGrants = saved?.outgoing?.permissions(true).orEmpty(),
+        policy = saved?.policy ?: SharePolicy(mode = ShareMode.Off),
         clockConflict = saved?.incoming?.clockConflict == true)
+
+    fun bindSyncConfig(
+        unified: Boolean = true,
+        deviceName: (() -> String?)? = null,
+        labelFor: ((AccountKey, Boolean) -> String?)? = null,
+    ) { scope.launch {
+        unifiedPolicy = unified
+        deviceNameProvider = deviceName
+        labelProvider = labelFor
+        publishLocal()
+    } }
+
+    fun notifyMetadataChanged() { scope.launch { publishLocal() } }
 
     fun bindStore(value: QuotaDogStore) { scope.launch {
         if (value === store) return@launch
@@ -88,18 +127,21 @@ class PhoneSync(private val client: HttpClient, private val identity: DeviceIden
     private suspend fun publishLocal() {
         val host = saved ?: return
         if (storagePaused) return
-        val local = store ?: run { if (host.outgoing.entries.isEmpty()) stream?.publish(host.outgoing, null); return }
-        val valid = host.outgoing.valid(local)
+        val local = store ?: run {
+            if (host.outgoing.entries.isEmpty()) stream?.publish(host.outgoing, null, deviceNameProvider?.invoke(), labelProvider)
+            return
+        }
+        val valid = if (unifiedPolicy) host.outgoing.reconcile(host.pair, host.policy, local) else host.outgoing.valid(local)
         val latest = saved ?: return
         if (storagePaused || latest.token != host.token || latest.outgoing !== host.outgoing) return
         if (valid !== host.outgoing && !saveGrants(latest, valid)) return
-        stream?.publish(valid, local)
+        stream?.publish(valid, local, deviceNameProvider?.invoke(), labelProvider)
     }
 
     private fun saveGrants(host: SavedHost, shares: LocalShares): Boolean {
         val candidate = host.copy(outgoing = shares)
-        val limitsSaved = if (!storagePaused && host.outgoing.revision == shares.revision) true else try {
-            vault.write(PHONE_GRANT_LIMITS, Json.encodeToString(shares.entries.associate { it.ref to it.access })); true
+        val limitsSaved = if (!storagePaused && host.outgoing.revision == shares.revision && host.policy == candidate.policy) true else try {
+            vault.write(PHONE_GRANT_LIMITS, syncJson.encodeToString(shares.entries.associate { it.ref to it.access })); true
         } catch (_: Exception) { false }
         // Attempt both writes. If either one fails, a withdrawal in the other still caps a cold start.
         val pairingSaved = try { save(candidate); true } catch (_: Exception) { false }
@@ -110,9 +152,22 @@ class PhoneSync(private val client: HttpClient, private val identity: DeviceIden
             return false
         }
         storagePaused = false
-        ui.value = ui.value.copy(grants = shares.permissions(false), workspaceGrants = shares.permissions(true))
+        ui.value = ui.value.copy(grants = shares.permissions(false), workspaceGrants = shares.permissions(true), policy = candidate.policy)
         return true
     }
+
+    fun updatePolicy(pairId: String?, nextPolicy: SharePolicy) { scope.launch {
+        if (storagePaused) running?.join()
+        val latest = saved?.takeIf { it.confirmed && it.pair == pairId } ?: return@launch
+        val local = store
+        val nextShares = if (local != null) latest.outgoing.reconcile(latest.pair, nextPolicy, local)
+            else if (nextPolicy.mode == ShareMode.Off || nextPolicy.access == Access.Off) {
+                if (latest.outgoing.entries.isEmpty()) latest.outgoing else LocalShares(latest.outgoing.revision + 1)
+            } else latest.outgoing
+        if (latest.policy == nextPolicy && nextShares === latest.outgoing && !storagePaused) return@launch
+        if (!saveGrants(latest.copy(policy = nextPolicy), nextShares)) return@launch
+        publishLocal(); reconnect()
+    } }
 
     fun setAccess(pairId: String?, edit: GrantEdit) { scope.launch {
         if (storagePaused) running?.join()
@@ -124,7 +179,7 @@ class PhoneSync(private val client: HttpClient, private val identity: DeviceIden
     } }
 
     private fun save(host: SavedHost?) {
-        vault.write("host", host?.let { Json.encodeToString(it) }); saved = host
+        vault.write("host", host?.let { syncJson.encodeToString(it) }); saved = host
     }
 
     /** Null means offline or backgrounded. A different default network needs a fresh TLS session,
@@ -215,11 +270,12 @@ class PhoneSync(private val client: HttpClient, private val identity: DeviceIden
                     tls.send(Msg.Sync)
                     tls.send(Msg.Refresh(CAPABILITIES, "1", -1))
                 }
-                val link = ShareStream(tls)
+                val link = ShareStream(tls, initialSequence = 2L)
                 var legacy: Msg.Manifest? = null
                 var legacyOnly = false
                 var receivedManifest = false
                 var compared = false
+                var metaNegotiated = false
                 fun withGrants(cards: List<SharedCard>): PhoneState {
                     val allowed = cards.filter { it.access == Access.Refresh }.mapTo(mutableSetOf()) { it.ref }
                     link.pending.values.retainAll(allowed)
@@ -268,7 +324,12 @@ class PhoneSync(private val client: HttpClient, private val identity: DeviceIden
                                 check(stream == null); legacy = msg
                                 if (legacyOnly) receiveLegacy(msg)
                             }
-                            Msg.Ready -> { check(legacy != null && !receivedManifest && stream == null); stream = link; publishLocal() }
+                            Msg.Ready -> {
+                                check(legacy != null && !receivedManifest && stream == null)
+                                stream = link
+                                tls.send(Msg.Refresh(CAPABILITIES_META, "2", -1))
+                                publishLocal()
+                            }
                             is Msg.Sources -> {
                                 check(stream === link)
                                 val old = checkNotNull(saved)
@@ -280,7 +341,7 @@ class PhoneSync(private val client: HttpClient, private val identity: DeviceIden
                                 if (!receivedManifest) connected()
                                 receivedManifest = true; link.receivedManifest = true; session = tls
                                 ui.value = withGrants(next.cards).copy(paired = true, online = true, digits = null, note = note, legacy = false,
-                                    clockConflict = next.clockConflict)
+                                    peerName = next.deviceName, clockConflict = next.clockConflict)
                             }
                             is Msg.Observation -> {
                                 check(stream === link && receivedManifest)
@@ -298,6 +359,12 @@ class PhoneSync(private val client: HttpClient, private val identity: DeviceIden
                             }
                             is Msg.Result -> if (!receivedManifest && msg.id == "1" && msg.status == RefreshStatus.Denied && stream == null) {
                                 legacyOnly = true; receiveLegacy(checkNotNull(legacy))
+                            } else if (stream === link && !metaNegotiated && msg.id == "2") {
+                                metaNegotiated = true
+                                if (msg.status == RefreshStatus.Updated) {
+                                    link.sendMetadata = true
+                                    publishLocal()
+                                }
                             } else if (receivedManifest) {
                                 val ref = link.pending.remove(msg.id) ?: legacyPending?.takeIf { it.first == msg.id }?.second
                                     ?: ui.value.unconfirmed[msg.id] ?: continue

@@ -47,8 +47,10 @@ internal data class RemoteSource(
     val clockWarning: Boolean = peer.clockConflict || card.uncertain != null,
 ) {
     val key = DashboardKey.Remote(peer.id, card.ref)
-    // A ref is random per grant and pairing, not an account id, email, workspace name or match tag.
-    val label = "${if (card.workspace) "Workspace" else "Account"} ${card.ref.take(8).uppercase()}"
+    // Prefer the E2EE-synced display label; fall back to the per-pair opaque ref for legacy peers.
+    val hasReadableLabel get() = !card.label.isNullOrBlank()
+    val label = card.label?.takeIf { it.isNotBlank() }
+        ?: "${if (card.workspace) "Workspace" else "Account"} ${card.ref.take(8).uppercase()}"
     // A suspect timestamp is inspectable only on its own source; it never wins a merge.
     val trustedReading get() = comparableReading ?: card.inScope(card.reading)
     val reading get() = trustedReading ?: card.inScope(card.uncertain)
