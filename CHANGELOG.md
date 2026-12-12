@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.23 (35) — 2026-12-12
+
+Signing in to Codex again now keeps your existing row and manual sort position when QuotaDog verifies the same user and workspace. If you already have duplicate rows, use **Sign in again** on the one you want to update. Other rows stay intact.
+
+Canceled or outdated sign-ins can no longer replace a newer Codex login. Browser sign-in prompts and recovery instructions are now available in English and Chinese.
+
 ## 1.0.22 (34) — 2026-12-07
 
 Redesign device sync across Mac, iPhone, and Android with a dedicated sync panel, one unified sharing policy for paired devices, and end-to-end encrypted device names and readable account labels. Refine mobile account cards and detail sheets by tucking low-frequency actions into overflow menus, unify the visual design system across light and dark themes, and align English and Chinese localization.
