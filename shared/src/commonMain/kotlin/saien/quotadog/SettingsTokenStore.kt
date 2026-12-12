@@ -67,6 +67,39 @@ class SettingsTokenStore(
         saveLogin(accountKey, token)
     }
 
+    override suspend fun saveCodexLogin(
+        login: CodexLogin,
+        commit: (AccountKey, String) -> Unit,
+    ): AccountKey = mutex.withLock {
+        if (!login.isPending()) throw LoginTargetChangedException()
+        migrateLegacyProviderKeys()
+        val token = login.token
+        val rows = listIndexed().filter {
+            it.accountKey.providerId == ProviderId.CODEX && it.token.apiServerUrl == token.apiServerUrl
+        }
+        val target = login.target?.let { selected ->
+            rows.singleOrNull { it.accountKey == selected.key && it.token.loginGeneration == selected.generation }
+                ?: throw LoginTargetChangedException()
+        }
+        // A hash is also recorded for partial or unknown scopes. Only compare it against
+        // a full, verified user/workspace pair from this login's successful usage response.
+        val hash = login.reading?.scopeHash()
+        val verifiedHash = if (login.reading?.quotaIdentity != null) hash else null
+        // Reauthorize only the selected row. For Add, prefer the exact credential, then
+        // the first verified match in storage order if previous versions left duplicates.
+        val candidates = if (target == null) rows else listOf(target)
+        val match = candidates.singleOrNull {
+            it.token.sameLoginAs(token) && it.token.quotaIdentityHash == hash
+        } ?: candidates.firstOrNull { verifiedHash != null && it.token.quotaIdentityHash == verifiedHash }
+        val key = match?.accountKey ?: AccountKey(ProviderId.CODEX, newId())
+        // Keep the row's position, but never carry an old login's sync grants into a new sign-in.
+        val generation = newId()
+        writeValue(key, token.copy(loginGeneration = generation, quotaIdentityHash = hash))
+        upsertIndex(key)
+        commit(key, generation)
+        key
+    }
+
     private fun saveLogin(accountKey: AccountKey, token: OAuthTokenBundle) {
         val sameLogin = read(accountKey)?.takeIf { it.sameLoginAs(token) }
         // Only the existing local row can vouch for the generation and previously observed quota target.

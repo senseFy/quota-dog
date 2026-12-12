@@ -172,12 +172,40 @@ data class StoredToken(
     val token: OAuthTokenBundle
 )
 
+data class LoginTarget(val key: AccountKey, val generation: String)
+
+internal class LoginTargetChangedException : Exception()
+
+enum class BrowserLoginStatus {
+    Starting,
+    Waiting,
+    BrowserUnavailable,
+    PasteCallback,
+    Verifying,
+    TargetChanged,
+    Failed,
+}
+
+/** Only a fresh Codex usage response can identify the user and workspace for a new credential. */
+class CodexLogin internal constructor(
+    internal val token: OAuthTokenBundle,
+    internal val target: LoginTarget?,
+    internal val reading: ProviderUsageSnapshot?,
+    internal val isPending: () -> Boolean = { true },
+)
+
+internal fun ProviderUsageSnapshot.scopeHash(): String {
+    val scope = Json.encodeToString(listOf(quotaIdentity, quotaTarget))
+    return base64UrlNoPadding(sha256(scope.encodeToByteArray()))
+}
+
 data class OAuthLoginStart(
     val providerId: ProviderId,
     val authorizationUrl: String,
     val state: String,
     val codeVerifier: String,
-    val redirectUri: String
+    val redirectUri: String,
+    val target: LoginTarget? = null,
 )
 
 data class DeviceCodeLoginStart(
@@ -200,6 +228,7 @@ data class AccountUiState(
     val busy: Boolean = false,
     val message: String? = null,
     val loginEmail: String? = null, // Device-local display only; not a reading or proof of identity.
+    val browserLoginStatus: BrowserLoginStatus? = null,
 )
 
 data class DashboardState(
@@ -304,7 +333,11 @@ class QuotaDogClient(
         }
     }
 
-    fun beginLogin(providerId: ProviderId, openBrowser: Boolean = true): OAuthLoginStart {
+    fun beginLogin(
+        providerId: ProviderId,
+        openBrowser: Boolean = true,
+        target: LoginTarget? = null,
+    ): OAuthLoginStart {
         val spec = ProviderSpecs.forProvider(providerId)
         val verifier = base64UrlNoPadding(secureRandomBytes(32))
         val challenge = base64UrlNoPadding(sha256(verifier.encodeToByteArray()))
@@ -332,7 +365,7 @@ class QuotaDogClient(
             }
         }.buildString()
         if (openBrowser) browserLauncher.open(url)
-        return OAuthLoginStart(providerId, url, state, verifier, spec.redirectUri)
+        return OAuthLoginStart(providerId, url, state, verifier, spec.redirectUri, target)
     }
 
     fun openAuthorizationUrl(start: OAuthLoginStart): Boolean {
@@ -380,7 +413,15 @@ class QuotaDogClient(
         return callbackServer.waitForCallback(providerId, timeoutMillis)
     }
 
-    suspend fun completeLogin(start: OAuthLoginStart, callbackUri: String): AccountKey {
+    suspend fun completeLogin(start: OAuthLoginStart, callbackUri: String): AccountKey =
+        completeLogin(start, callbackUri) { _, _, _ -> }
+
+    internal suspend fun completeLogin(
+        start: OAuthLoginStart,
+        callbackUri: String,
+        isPending: () -> Boolean = { true },
+        publishCodex: (AccountKey, String?, Result<ProviderUsageSnapshot>) -> Unit,
+    ): AccountKey {
         val callback = OAuthCallback.parse(callbackUri)
         if (callback.error != null) {
             platformDebugLog("completeLogin callback error provider=${start.providerId.name}")
@@ -394,8 +435,23 @@ class QuotaDogClient(
         }
         val code = callback.code
             ?: throw ProviderException(AuthState.Error, "Callback URL is missing 'code'")
-        val token = exchangeCode(start.providerId, code, start.codeVerifier, state)
-        return tokenStore.save(start.providerId, token)
+        var token = exchangeCode(start.providerId, code, start.codeVerifier, state)
+        if (start.providerId != ProviderId.CODEX) return tokenStore.save(start.providerId, token)
+
+        // Use the normal first quota request to select the row. An unavailable usage API
+        // must not lose a successful OAuth exchange or overwrite an unrelated credential.
+        val reading = try {
+            token = ensureFreshToken(ProviderId.CODEX, token)
+            Result.success(fetchCodexUsage(token))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+        val loginAttempt = CodexLogin(token, start.target, reading.getOrNull(), isPending)
+        return tokenStore.saveCodexLogin(loginAttempt) { key, login ->
+            publishCodex(key, token.email, reading.map { it.copy(loginTag = login) })
+        }
     }
 
     suspend fun logout(accountKey: AccountKey) {
@@ -539,8 +595,7 @@ class QuotaDogClient(
         // The locally queried bearer may now see a different effective quota target, or the
         // provider may no longer identify it. Preserve that *new local* observation, but make
         // the old grant unusable before publication. Null/null is itself an observed scope.
-        val scope = Json.encodeToString(listOf(reading.quotaIdentity, reading.quotaTarget))
-        val identityHash = base64UrlNoPadding(sha256(scope.encodeToByteArray()))
+        val identityHash = reading.scopeHash()
         val nextLogin = if (stored.quotaIdentityHash != null && identityHash != stored.quotaIdentityHash) {
             base64UrlNoPadding(secureRandomBytes(16))
         } else login
@@ -950,6 +1005,14 @@ class QuotaDogStore(
         launchSafely("detectAll") { detectAll() }
     }
 
+    fun startSignInAgain(key: AccountKey) {
+        if (key.providerId != ProviderId.CODEX || key.isPending) {
+            startLogin(key.providerId)
+            return
+        }
+        launchSafely("signInAgain:CODEX") { beginLoginAndWait(ProviderId.CODEX, key) }
+    }
+
     fun startLogin(providerId: ProviderId) {
         when (providerId) {
             ProviderId.GROK -> {
@@ -1049,15 +1112,7 @@ class QuotaDogStore(
             }
             val start = account.loginStart ?: return@launchSafely
             val opened = client.openAuthorizationUrl(start)
-            update(accountKey) {
-                it.copy(
-                    message = if (opened) {
-                        "Browser opened. Waiting for local callback; you can still paste it manually after timeout."
-                    } else {
-                        "Could not open the browser automatically; please visit the authorization URL manually."
-                    }
-                )
-            }
+            updateBrowserLogin(accountKey) { it.withBrowserResult(opened) }
         }
     }
 
@@ -1120,7 +1175,7 @@ class QuotaDogStore(
         }
     }
 
-    suspend fun beginLoginAndWait(providerId: ProviderId) {
+    suspend fun beginLoginAndWait(providerId: ProviderId, reauthorize: AccountKey? = null) {
         when (providerId) {
             ProviderId.GROK -> {
                 beginGrokDeviceLoginAndWait()
@@ -1144,12 +1199,14 @@ class QuotaDogStore(
             }
             ProviderId.CODEX, ProviderId.CLAUDE_CODE, ProviderId.ANTIGRAVITY -> Unit
         }
-        var start: OAuthLoginStart? = null
         var pendingKey: AccountKey? = null
         var callbackReceived = false
         try {
-            val loginStart = client.beginLogin(providerId, openBrowser = false)
-            start = loginStart
+            val target = reauthorize?.let { key ->
+                require(providerId == ProviderId.CODEX && key.providerId == providerId && !key.isPending)
+                LoginTarget(key, currentLogin(key) ?: return)
+            }
+            val loginStart = client.beginLogin(providerId, openBrowser = false, target = target)
             val activePendingKey = AccountKey.pending(providerId, loginStart.state)
             pendingKey = activePendingKey
             update(activePendingKey) {
@@ -1158,7 +1215,7 @@ class QuotaDogStore(
                     authState = AuthState.Unknown,
                     busy = true,
                     loginStart = loginStart,
-                    message = "Starting local callback listener..."
+                    browserLoginStatus = BrowserLoginStatus.Starting,
                 )
             }
             val callbackUri = coroutineScope {
@@ -1169,72 +1226,53 @@ class QuotaDogStore(
                         ?: throw ProviderException(AuthState.Error, "Failed to start local callback listener, please retry")
                 }
                 val opened = client.openAuthorizationUrl(loginStart)
-                update(activePendingKey) {
-                    it.copy(
-                        busy = true,
-                        loginStart = loginStart,
-                        message = if (opened) {
-                            "Browser opened. Waiting for local callback; you can still paste it manually after timeout."
-                        } else {
-                            "Could not open the browser automatically; please visit the authorization URL manually."
-                        }
-                    )
-                }
+                updateBrowserLogin(activePendingKey) { it.withBrowserResult(opened) }
                 callback.await()
             }
             if (callbackUri == null) {
-                update(activePendingKey) {
+                updateBrowserLogin(activePendingKey) {
                     it.copy(
-                        added = true,
                         busy = false,
-                        loginStart = loginStart,
-                        message = "No local callback received. Please paste the final callback URL from the browser."
+                        browserLoginStatus = BrowserLoginStatus.PasteCallback,
                     )
                 }
                 return
             }
             callbackReceived = true
-            update(activePendingKey) {
-                it.copy(
-                    added = true,
-                    busy = true,
-                    loginStart = loginStart,
-                    message = "Received authorization callback, exchanging token..."
-                )
-            }
-            val accountKey = client.completeLogin(loginStart, callbackUri)
-            replacePendingWithAccount(
-                pendingKey = activePendingKey,
-                accountKey = accountKey,
-                message = "Sign-in successful, refreshing usage..."
+            finishLogin(activePendingKey, loginStart, callbackUri)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            pendingKey?.let { reportLoginFailure(it, error, allowPaste = !callbackReceived) }
+        }
+    }
+
+    private fun AccountUiState.withBrowserResult(opened: Boolean) = copy(
+        browserLoginStatus = if (opened) BrowserLoginStatus.Waiting else BrowserLoginStatus.BrowserUnavailable,
+        message = null,
+    )
+
+    // A browser callback or timeout can arrive after the user dismissed the pending row.
+    private inline fun updateBrowserLogin(key: AccountKey, transform: (AccountUiState) -> AccountUiState): Boolean {
+        _state.update { current ->
+            val pending = current.accounts[key] ?: return false
+            current.copy(accounts = current.accounts + (key to transform(pending)))
+        }
+        return true
+    }
+
+    private fun reportLoginFailure(key: AccountKey, error: Exception, allowPaste: Boolean) {
+        val auth = (error as? ProviderException)?.state ?: AuthState.Error
+        val changed = error is LoginTargetChangedException
+        platformDebugLog("browser login failed provider=${key.providerId.name} state=$auth")
+        updateBrowserLogin(key) { pending ->
+            pending.copy(
+                authState = auth,
+                busy = false,
+                loginStart = pending.loginStart.takeIf { allowPaste && !changed },
+                browserLoginStatus = if (changed) BrowserLoginStatus.TargetChanged else BrowserLoginStatus.Failed,
+                message = (error as? ProviderException)?.message,
             )
-            refresh(accountKey)
-        } catch (error: ProviderException) {
-            platformDebugLog("store beginLoginAndWait provider error provider=${providerId.name} state=${error.state} status=${error.statusCode}")
-            pendingKey?.let { key ->
-                update(key) {
-                    it.copy(
-                        added = true,
-                        authState = error.state,
-                        busy = false,
-                        loginStart = if (callbackReceived) null else start ?: it.loginStart,
-                        message = safeUserMessage(error, "Sign-in failed. Please try again.")
-                    )
-                }
-            }
-        } catch (error: Throwable) {
-            platformDebugLog("store beginLoginAndWait unexpected error provider=${providerId.name}")
-            pendingKey?.let { key ->
-                update(key) {
-                    it.copy(
-                        added = true,
-                        authState = AuthState.Error,
-                        busy = false,
-                        loginStart = if (callbackReceived) null else start ?: it.loginStart,
-                        message = safeUserMessage(error, "Sign-in failed. Please try again.")
-                    )
-                }
-            }
         }
     }
 
@@ -1709,9 +1747,51 @@ class QuotaDogStore(
     }
 
     suspend fun completeLogin(accountKey: AccountKey, callbackUri: String) {
-        val start = state.value.accounts[accountKey]?.loginStart
+        val pending = state.value.accounts[accountKey]
+        val start = pending?.loginStart
             ?: throw ProviderException(AuthState.Error, "No pending sign-in flow to complete")
-        val savedKey = client.completeLogin(start, callbackUri)
+        if (pending.busy) return
+        try {
+            finishLogin(accountKey, start, callbackUri)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            reportLoginFailure(accountKey, error, allowPaste = true)
+        }
+    }
+
+    private suspend fun finishLogin(accountKey: AccountKey, start: OAuthLoginStart, callbackUri: String) {
+        val active = updateBrowserLogin(accountKey) { pending ->
+            if (pending.loginStart != start || pending.browserLoginStatus == BrowserLoginStatus.Verifying) return
+            pending.copy(busy = true, browserLoginStatus = BrowserLoginStatus.Verifying, message = null)
+        }
+        if (!active) return
+        val savedKey = client.completeLogin(
+            start,
+            callbackUri,
+            isPending = { state.value.accounts[accountKey]?.loginStart == start },
+        ) { key, email, result ->
+            val snapshot = result.getOrNull()
+            val error = result.exceptionOrNull()
+            val account = AccountUiState(
+                accountKey = key,
+                added = true,
+                loginEmail = email,
+                snapshot = snapshot,
+                authState = snapshot?.authState ?: (error as? ProviderException)?.state ?: AuthState.Error,
+                message = (error as? ProviderException)?.message,
+            )
+            _state.update { current -> current.copy(accounts = (current.accounts - accountKey) + (key to account)) }
+            // The credential has already been saved. A cache failure cannot undo the login.
+            if (snapshot != null) {
+                try {
+                    usageSnapshotStore.save(key, snapshot)
+                } catch (error: Exception) {
+                    platformDebugLog("Could not cache the first Codex usage reading")
+                }
+            }
+        }
+        if (start.providerId == ProviderId.CODEX) return
         replacePendingWithAccount(
             pendingKey = accountKey,
             accountKey = savedKey,

@@ -389,23 +389,6 @@ internal fun List<UsageWindow>.allShareTightest(): Boolean =
 internal fun List<UsageWindow>.foldedLabel(tightest: UsageWindow): String =
     if (allShareTightest()) "All $size windows" else tightest.infoLabel()
 
-internal fun AccountUiState.emptyStatusText(): String {
-    val statusMessage = message?.takeIf { it.isNotBlank() }
-    return when {
-        statusMessage != null -> statusMessage
-        deviceLogin != null && busy ->
-            "Approve access in the browser, then return here."
-        deviceLogin != null ->
-            "xAI sign-in is waiting. Reopen the authorization page or sign in again."
-        loginStart == null ->
-            "No usage data yet - tap refresh to fetch the latest."
-        busy ->
-            "Authorization page opened - waiting for the automatic callback."
-        else ->
-            "Automatic callback not received. Use the manual fallback below."
-    }
-}
-
 private fun UsageWindow.infoLabel(): String = when (id) {
     "primary", "five_hour" -> "Session"
     "secondary", "seven_day" -> "Weekly"

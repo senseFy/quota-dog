@@ -320,7 +320,7 @@ private fun QuotaDogScreen(
                     onCallbackChange = { accountKey, value -> callbackInputs[accountKey] = value },
                     onCompleteLogin = { accountKey -> store.startCompleteLogin(accountKey, callbackInputs[accountKey].orEmpty()) },
                     onReopenLogin = { accountKey -> store.startReopenLogin(accountKey) },
-                    onSignInAgain = { providerId -> store.startLogin(providerId) },
+                    onSignInAgain = store::startSignInAgain,
                     onRefresh = { providerState ->
                         val label = accountLabel(providerState.accountKey)
                         store.startRefresh(providerState.accountKey)
@@ -348,6 +348,7 @@ private fun QuotaDogScreen(
                 .padding(bottom = safeBottom + if (isDesktop) spacing.xxl else 84.dp),
         )
 
+        val openingBrowser = stringResource(Res.string.signin_opening, ProviderId.CODEX.displayName)
         QdBottomSheet(
             visible = showProviderPicker,
             onDismiss = { showProviderPicker = false },
@@ -368,6 +369,7 @@ private fun QuotaDogScreen(
                         store.startLogin(provider)
                         snackbar.show(
                             text = when (provider) {
+                                ProviderId.CODEX -> openingBrowser
                                 ProviderId.GROK -> "Opening xAI sign-in..."
                                 ProviderId.DROID -> "Opening Factory sign-in..."
                                 ProviderId.AMP -> "Opening Amp sign-in..."

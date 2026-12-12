@@ -39,6 +39,9 @@ actual class PlatformTokenStore actual constructor() : TokenStore {
         delegate.save(accountKey, token)
     }
 
+    override suspend fun saveCodexLogin(login: CodexLogin, commit: (AccountKey, String) -> Unit) =
+        delegate.saveCodexLogin(login, commit)
+
     override suspend fun commitIfCurrent(
         accountKey: AccountKey, expected: OAuthTokenBundle, replacement: OAuthTokenBundle, commit: () -> Unit,
     ) = delegate.commitIfCurrent(accountKey, expected, replacement, commit)

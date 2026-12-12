@@ -8,6 +8,10 @@ interface TokenStore {
     suspend fun load(accountKey: AccountKey): OAuthTokenBundle?
     suspend fun save(providerId: ProviderId, token: OAuthTokenBundle): AccountKey
     suspend fun save(accountKey: AccountKey, token: OAuthTokenBundle)
+
+    /** Select a local row and publish its first reading under the same lock as refresh and logout. */
+    suspend fun saveCodexLogin(login: CodexLogin, commit: (AccountKey, String) -> Unit): AccountKey
+
     /** Atomically check the exact local login/credential revision before renewing it or publishing a reading. */
     suspend fun commitIfCurrent(
         accountKey: AccountKey,

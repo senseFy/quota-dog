@@ -48,6 +48,7 @@ import quotadog.composeapp.generated.resources.*
 import saien.quotadog.AccountKey
 import saien.quotadog.AccountUiState
 import saien.quotadog.AuthState
+import saien.quotadog.BrowserLoginStatus
 import saien.quotadog.CodexResetSummary
 import saien.quotadog.DashboardLayout
 import saien.quotadog.EmailPrivacyMode
@@ -98,7 +99,7 @@ internal fun AccountCards(
     onCallbackChange: (AccountKey, String) -> Unit,
     onCompleteLogin: (AccountKey) -> Unit,
     onReopenLogin: (AccountKey) -> Unit,
-    onSignInAgain: (ProviderId) -> Unit,
+    onSignInAgain: (AccountKey) -> Unit,
     onRefresh: (AccountUiState) -> Unit,
     onRequestDelete: (AccountKey) -> Unit,
     onMove: (DashboardKey, Int) -> Unit,
@@ -160,7 +161,7 @@ internal fun AccountCards(
                         { onCallbackChange(key, it) },
                         { onCompleteLogin(key) },
                         { onReopenLogin(key) },
-                        { onSignInAgain(account.providerId) },
+                        { onSignInAgain(key) },
                     )
                 },
             )
@@ -194,7 +195,7 @@ internal fun AccountCards(
                             { onCallbackChange(accountKey, it) },
                             { onCompleteLogin(accountKey) },
                             { onReopenLogin(accountKey) },
-                            { onSignInAgain(providerState.providerId) },
+                            { onSignInAgain(accountKey) },
                         )
                         QdButton(
                             text = stringResource(Res.string.remove_local_account),
@@ -222,7 +223,7 @@ internal fun AccountCards(
             onCallbackChange = { onCallbackChange(accountKey, it) },
             onCompleteLogin = { onCompleteLogin(accountKey) },
             onReopenLogin = { onReopenLogin(accountKey) },
-            onSignInAgain = { onSignInAgain(providerState.providerId) },
+            onSignInAgain = { onSignInAgain(accountKey) },
             onRefresh = { onRefresh(providerState) },
             onRequestDelete = { onRequestDelete(accountKey) },
             reorder = reorder,
@@ -414,7 +415,7 @@ private fun AccountCard(
                         resetSummary?.let { CodexResetCreditsBlock(it) }
                     }
                 } else {
-                    QdBanner(message = state.emptyStatusText(), tone = QdTone.Neutral, showIcon = false)
+                    EmptyUsage(state)
                 }
             } else {
                 val trailing: @Composable () -> Unit = {
@@ -445,6 +446,7 @@ private fun AccountCard(
                     AccountHeaderLine(state = state, emailPrivacyMode = emailPrivacyMode, trailing = trailing)
                     CompactWindows(
                         state = state,
+                        showStatus = false,
                         windows = windows,
                         resetSummary = resetSummary,
                         folded = folded,
@@ -640,7 +642,7 @@ private fun InlineLineAccount(
                 },
             )
             if (windows.isEmpty() && resetSummary == null) {
-                QdBanner(message = state.emptyStatusText(), tone = QdTone.Neutral, showIcon = false)
+                EmptyUsage(state)
             } else if (!folded) {
                 val rest = if (tightest == null || windows.allShareTightest()) windows else windows - tightest
                 if (rest.isNotEmpty() || resetSummary != null) {
@@ -677,9 +679,10 @@ internal fun CompactWindows(
     folded: Boolean,
     usageDisplayMode: UsageDisplayMode,
     showProjectedUsage: Boolean,
+    showStatus: Boolean = true,
 ) {
     if (windows.isEmpty() && resetSummary == null) {
-        QdBanner(message = state.emptyStatusText(), tone = QdTone.Neutral, showIcon = false)
+        EmptyUsage(state, showStatus)
         return
     }
     val tightest = windows.tightestWindow()
@@ -779,11 +782,11 @@ private fun AccountActionButtons(
     )
     val actions = buildList {
         if (state.loginStart != null || state.deviceLogin != null) {
-            add(QdMenuAction(label = "Reopen authorization page", onClick = onReopenLogin))
+            add(QdMenuAction(label = stringResource(Res.string.signin_open), onClick = onReopenLogin))
         }
         add(
             QdMenuAction(
-                label = "Remove account",
+                label = stringResource(Res.string.remove_local_account),
                 destructive = true,
                 icon = { tint, size -> QdTrashIcon(tint = tint, size = size) },
                 onClick = onRequestDelete,
@@ -843,7 +846,7 @@ internal fun AccountSignInDetails(
     state.deviceLogin?.let { device ->
         Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
             Text(
-                "Code ${device.userCode}",
+                stringResource(Res.string.signin_device_code, device.userCode),
                 style = typo.titleMedium,
                 color = colors.textPrimary,
             )
@@ -856,7 +859,7 @@ internal fun AccountSignInDetails(
             )
             if (!state.busy) {
                 QdButton(
-                    text = "Open auth page",
+                    text = stringResource(Res.string.signin_open),
                     onClick = onReopenLogin,
                     size = QdButtonSize.Small,
                 )
@@ -870,10 +873,10 @@ internal fun AccountSignInDetails(
                 QdTextField(
                     value = callbackInput,
                     onValueChange = onCallbackChange,
-                    label = "Paste callback URL",
+                    label = stringResource(Res.string.signin_callback_label),
                 )
                 QdButton(
-                    text = "Finish sign-in",
+                    text = stringResource(Res.string.signin_finish),
                     onClick = onCompleteLogin,
                     size = QdButtonSize.Small,
                 )
@@ -889,84 +892,105 @@ internal fun AccountSignInDetails(
 }
 
 @Composable
+private fun EmptyUsage(state: AccountUiState, showStatus: Boolean = false) {
+    // The dashboard already renders the status with its action below the quota windows.
+    // The compact tray has no action row, so it needs the status here instead.
+    val status = state.accountStatus()
+    if (status != null && !showStatus) return
+    QdBanner(
+        message = status?.message ?: stringResource(Res.string.quota_waiting),
+        tone = QdTone.Neutral,
+        showIcon = false,
+    )
+}
+
+@Composable
 private fun AccountStatusRow(
     state: AccountUiState,
     onReopenLogin: () -> Unit,
     onSignInAgain: () -> Unit,
 ) {
-    val deviceLogin = state.deviceLogin
-    val status = when {
-        deviceLogin != null -> AccountStatusUi(
-            title = "Waiting for sign-in",
-            message = state.message ?: "Approve access in the browser. If asked, enter ${deviceLogin.userCode}.",
-            tone = QdTone.Neutral,
-            action = AccountStatusAction.ReopenLogin,
-            actionLabel = "Open auth page",
-        )
-        state.busy -> AccountStatusUi(
-            title = "Syncing",
-            message = state.message ?: "Refreshing account data...",
-            tone = QdTone.Neutral,
-        )
-        state.loginStart != null -> AccountStatusUi(
-            title = "Waiting for sign-in",
-            message = state.message ?: "Finish authorization in the browser or paste the callback URL.",
-            tone = QdTone.Neutral,
-            action = AccountStatusAction.ReopenLogin,
-            actionLabel = "Open auth page",
-        )
-        state.authState == AuthState.NotConfigured ||
-            state.authState == AuthState.TokenExpired ||
-            state.authState == AuthState.Unauthorized ||
-            state.authState == AuthState.RequiresRelogin -> AccountStatusUi(
-                title = "Sign-in needed",
-                message = state.message ?: "This account needs authorization again.",
-                tone = QdTone.Danger,
-                action = AccountStatusAction.SignInAgain,
-                actionLabel = "Sign in again",
-            )
-        state.authState == AuthState.RateLimited -> AccountStatusUi(
-            title = "Limited",
-            message = state.message ?: "This provider is rate limited. Try again later.",
-            tone = QdTone.Warning,
-        )
-        state.authState == AuthState.Error -> AccountStatusUi(
-            title = "Action needed",
-            message = state.message ?: "Something went wrong while syncing this account.",
-            tone = QdTone.Danger,
-        )
-        else -> return
-    }
+    val status = state.accountStatus() ?: return
+    val action = status.action
     QdBanner(
-        message = "${status.title}: ${status.message}",
+        message = status.message,
         tone = status.tone,
         showIcon = true,
-        action = if (status.action != null && status.actionLabel != null) {
+        action = if (action == null) null else {
             {
+                val reopen = action == AccountStatusAction.ReopenLogin
                 QdButton(
-                    text = status.actionLabel,
-                    onClick = {
-                        when (status.action) {
-                            AccountStatusAction.ReopenLogin -> onReopenLogin()
-                            AccountStatusAction.SignInAgain -> onSignInAgain()
-                        }
-                    },
+                    text = stringResource(if (reopen) Res.string.signin_open else Res.string.signin_again),
+                    onClick = if (reopen) onReopenLogin else onSignInAgain,
                     variant = QdButtonVariant.Secondary,
                     size = QdButtonSize.Small,
                 )
             }
-        } else {
-            null
         },
     )
 }
 
+@Composable
+private fun AccountUiState.accountStatus(): AccountStatusUi? {
+    val provider = providerId.displayName
+    val step = browserLoginStatus
+    val device = deviceLogin
+    if (step != null) {
+        val text = when (step) {
+            BrowserLoginStatus.Starting -> stringResource(Res.string.signin_opening, provider)
+            BrowserLoginStatus.Waiting -> stringResource(Res.string.signin_waiting)
+            BrowserLoginStatus.BrowserUnavailable -> stringResource(Res.string.signin_browser_unavailable)
+            BrowserLoginStatus.PasteCallback -> stringResource(Res.string.signin_paste_callback)
+            BrowserLoginStatus.Verifying -> stringResource(Res.string.signin_verifying, provider)
+            BrowserLoginStatus.TargetChanged -> stringResource(Res.string.signin_target_changed)
+            BrowserLoginStatus.Failed -> if (loginStart != null) {
+                stringResource(Res.string.signin_check_callback)
+            } else {
+                stringResource(Res.string.signin_failed, provider)
+            }
+        }
+        val failed = step == BrowserLoginStatus.Failed || step == BrowserLoginStatus.TargetChanged
+        val reopen = loginStart != null && (!busy || step == BrowserLoginStatus.BrowserUnavailable)
+        return AccountStatusUi(
+            message = text,
+            tone = if (failed) QdTone.Danger else QdTone.Neutral,
+            action = if (reopen) AccountStatusAction.ReopenLogin else null,
+        )
+    }
+    // Other providers may supply instructions specific to their CLI or device-code flow.
+    val detail = message?.takeUnless { providerId == ProviderId.CODEX }
+    return when {
+        device != null -> AccountStatusUi(
+            message = detail ?: stringResource(Res.string.signin_approve, device.userCode),
+            tone = QdTone.Neutral,
+            action = AccountStatusAction.ReopenLogin,
+        )
+        busy -> AccountStatusUi(
+            message = detail ?: stringResource(Res.string.refreshing_account, provider),
+            tone = QdTone.Neutral,
+        )
+        authState == AuthState.NotConfigured || authState == AuthState.TokenExpired ||
+            authState == AuthState.Unauthorized || authState == AuthState.RequiresRelogin -> AccountStatusUi(
+                message = detail ?: stringResource(Res.string.signin_required, provider),
+                tone = QdTone.Danger,
+                action = AccountStatusAction.SignInAgain,
+            )
+        authState == AuthState.RateLimited -> AccountStatusUi(
+            message = detail ?: stringResource(Res.string.account_rate_limited, provider),
+            tone = QdTone.Warning,
+        )
+        authState == AuthState.Error -> AccountStatusUi(
+            message = detail ?: stringResource(Res.string.account_refresh_failed, provider),
+            tone = QdTone.Danger,
+        )
+        else -> null
+    }
+}
+
 private data class AccountStatusUi(
-    val title: String,
     val message: String,
     val tone: QdTone,
     val action: AccountStatusAction? = null,
-    val actionLabel: String? = null,
 )
 
 private enum class AccountStatusAction {

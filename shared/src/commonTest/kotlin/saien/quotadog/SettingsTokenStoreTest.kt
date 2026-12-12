@@ -49,6 +49,25 @@ class SettingsTokenStoreTest {
     }
 
     @Test
+    fun codexLoginWithoutQuotaProofCannotReplaceADifferentRefreshGrant() = runBlocking {
+        val store = SettingsTokenStore(MapSettings())
+        val original = token("owner@example.invalid", "same-bearer")
+        val key = store.save(ProviderId.CODEX, original)
+        val before = assertNotNull(store.load(key))
+        val login = CodexLogin(
+            token = original.copy(refreshToken = "independent"),
+            target = LoginTarget(key, assertNotNull(before.loginGeneration)),
+            reading = null,
+        )
+
+        val separate = store.saveCodexLogin(login) { _, _ -> }
+
+        assertNotEquals(key, separate)
+        assertEquals(before, store.load(key))
+        assertEquals("independent", store.load(separate)?.refreshToken)
+    }
+
+    @Test
     fun onlyTheExactCredentialRevisionCanCommitOrPublish() = runBlocking {
         val store = SettingsTokenStore(MapSettings())
         val key = store.save(ProviderId.CODEX, token("owner@example.invalid", "first"))

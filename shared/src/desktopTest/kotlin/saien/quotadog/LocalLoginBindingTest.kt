@@ -7,6 +7,7 @@ import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpSend
 import io.ktor.client.plugins.plugin
 import io.ktor.http.URLProtocol
+import io.ktor.http.Url
 import java.net.InetSocketAddress
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -16,6 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -169,6 +171,124 @@ class LocalLoginBindingTest {
             assertFalse(f.store.refresh(key, grant)) // Complete fresh proof makes this a new grant, not a retroactive match.
             assertNotEquals(grant, f.store.currentLogin(key))
             assertEquals(listOf(user, orgA), f.store.state.value.accounts[key]?.snapshot?.localQuota?.matchParts)
+        }
+    }
+
+    @Test
+    fun codexAddAgainReusesOnlyTheVerifiedUserAndWorkspace() = runBlocking {
+        codexFixture().use { f ->
+            f.signIn("first")
+            val key = f.tokens.list().single().accountKey
+            val initial = assertNotNull(f.store.currentLogin(key))
+            val edit = GrantEdit(key, false, null, Access.Refresh, f.store.state.value.accounts.getValue(key).snapshot)
+            val grant = LocalShares().change("01".repeat(32), edit, edit.checkedSource(f.store))
+            assertEquals(1, grant.entries.size)
+
+            f.signIn("second")
+            val updated = f.tokens.list().single()
+            assertEquals(key, updated.accountKey)
+            assertEquals("second", updated.token.accessToken)
+            assertNotEquals(initial, updated.token.loginGeneration)
+            assertTrue(grant.valid(f.store).entries.isEmpty())
+            assertFalse(f.store.refresh(key, initial))
+            assertEquals(2, f.requests.count { it.path.endsWith("/usage") })
+            val row = f.store.state.value.accounts.values.single()
+            assertEquals(updated.token.loginGeneration, row.snapshot?.loginTag)
+            assertEquals("Pro 5x", row.snapshot?.planLabel)
+            assertEquals("Pro 5x", f.snapshots.load(key)?.planLabel)
+
+            for (code in listOf("workspace", "user", "partial", "partial-again", "offline", "conflict")) {
+                assertNotEquals(key, f.login(ProviderId.CODEX, code))
+            }
+            assertEquals(7, f.tokens.list().size)
+            assertEquals(updated.token, f.tokens.load(key))
+        }
+    }
+
+    @Test
+    fun codexSignInAgainUpdatesOnlyTheSelectedDuplicateEvenWithAPastedCallback() = runBlocking {
+        codexFixture().use { f ->
+            // Two independent rows from before login deduplication, both with a confirmed scope.
+            val keys = listOf("old-a", "old-b").map { f.tokens.save(ProviderId.CODEX, token(it)) }
+            f.store.detectAll()
+            val first = assertNotNull(f.tokens.load(keys.first()))
+            val selected = keys.last()
+            val old = assertNotNull(f.tokens.load(selected))
+            assertTrue(f.tokens.commitIfCurrent(selected, old, old.copy(accessToken = "expired")))
+            assertFalse(f.store.refresh(selected))
+            val failedRow = f.store.state.value.accounts.getValue(selected)
+            assertEquals(AuthState.RequiresRelogin, failedRow.authState)
+            assertEquals("Pro Max", failedRow.snapshot?.planLabel)
+            f.signIn(null, selected)
+            val pending = f.store.state.value.accounts.values.single { it.accountKey.isPending }
+            val start = assertNotNull(pending.loginStart)
+            f.store.completeLogin(pending.accountKey, "${start.redirectUri}?state=${start.state}&code=second")
+            assertEquals(keys, f.tokens.list().map { it.accountKey })
+            assertEquals(keys, f.store.state.value.accounts.keys.toList())
+            assertEquals(first, f.tokens.load(keys.first()))
+            assertNotEquals(old.loginGeneration, f.store.currentLogin(selected))
+            assertEquals("second", f.tokens.load(selected)?.accessToken)
+            val restored = f.store.state.value.accounts.getValue(selected)
+            assertEquals(AuthState.LoggedIn, restored.authState)
+            assertEquals("Pro 5x", restored.snapshot?.planLabel)
+            assertNull(restored.message)
+            val replacement = f.tokens.load(selected)
+            f.signIn("workspace", selected)
+            f.signIn("offline", selected)
+            assertEquals(replacement, f.tokens.load(selected))
+            assertEquals(4, f.tokens.list().size)
+            val failed = f.store.state.value.accounts.values.single { it.authState == AuthState.Error }
+            assertNull(failed.snapshot)
+            assertEquals("offline", f.tokens.load(failed.accountKey)?.accessToken)
+        }
+    }
+
+    @Test
+    fun delayedCodexSignInCannotReplaceANewerLoginOrRestoreADeletedRow() = runBlocking {
+        for (deleted in listOf(false, true)) {
+            codexFixture().use { f ->
+                val key = f.login(ProviderId.CODEX, "first")
+                f.signIn(null, key)
+                val pending = f.store.state.value.accounts.values.single { it.accountKey.isPending }
+                val start = assertNotNull(pending.loginStart)
+                val callback = "${start.redirectUri}?state=${start.state}&code=late"
+                if (deleted) f.store.delete(key) else assertEquals(key, f.login(ProviderId.CODEX, "second"))
+                f.store.completeLogin(pending.accountKey, callback)
+                val failed = f.store.state.value.accounts.getValue(pending.accountKey)
+                assertEquals(BrowserLoginStatus.TargetChanged, failed.browserLoginStatus)
+                assertFalse(failed.busy)
+                assertNull(failed.loginStart)
+                if (deleted) assertTrue(f.tokens.list().isEmpty())
+                else assertEquals("second", f.tokens.list().single().token.accessToken)
+            }
+        }
+    }
+
+    @Test
+    fun dismissingCodexLoginWhileVerifyingKeepsTheOriginalRow() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        Fixture { request ->
+            if (request.path.endsWith("/token")) return@Fixture 200 to """{"access_token":"new"}"""
+            if (request.bearer == "Bearer new") {
+                entered.complete(Unit)
+                check(release.await(10, TimeUnit.SECONDS))
+            }
+            200 to """{"user_id":"me","account_id":"one","rate_limit":{"primary_window":{"used_percent":20}}}"""
+        }.use { f ->
+            val key = f.tokens.save(ProviderId.CODEX, token("original"))
+            f.store.detectAll()
+            val before = f.tokens.list()
+            val signIn = async { f.signIn("new", key) }
+            try {
+                withTimeout(5_000) { entered.await() }
+                f.store.delete(f.store.state.value.accounts.keys.single { it.isPending })
+            } finally {
+                release.countDown()
+            }
+            signIn.await()
+            assertEquals(before, f.tokens.list())
+            assertEquals(setOf(key), f.store.state.value.accounts.keys)
         }
     }
 
@@ -398,8 +518,30 @@ class LocalLoginBindingTest {
                 execute(r)
             }
         }
-        private val client = QuotaDogClient(tokens, httpClient = http, cursorCredentials = { checkNotNull(cursor) { "Unexpected CLI lookup" } })
+        private var browserCode: String? = null
+        private val callbacks = Channel<String?>(Channel.UNLIMITED)
+        private val client = QuotaDogClient(
+            tokenStore = tokens,
+            httpClient = http,
+            cursorCredentials = { checkNotNull(cursor) { "Unexpected CLI lookup" } },
+            browserLauncher = object : BrowserLauncher {
+                override fun open(url: String): Boolean {
+                    val query = Url(url).parameters
+                    val callback = browserCode?.let { "${query["redirect_uri"]}?state=${query["state"]}&code=$it" }
+                    return callbacks.trySend(callback).isSuccess
+                }
+            },
+            callbackServer = object : OAuthCallbackServer {
+                override suspend fun waitForCallback(providerId: ProviderId, timeoutMillis: Long) = callbacks.receive()
+            },
+        )
         val store = QuotaDogStore(client, snapshots)
+
+        suspend fun signIn(code: String?, target: AccountKey? = null) {
+            browserCode = code
+            withTimeout(5_000) { store.beginLoginAndWait(ProviderId.CODEX, target) }
+        }
+
         suspend fun login(provider: ProviderId, code: String): AccountKey {
             val start = client.beginLogin(provider, openBrowser = false)
             return client.completeLogin(start, "${start.redirectUri}?state=${start.state}&code=$code")
@@ -412,6 +554,28 @@ class LocalLoginBindingTest {
         const val orgA = "bb000000-0000-4000-8000-000000000002"
         const val orgB = "cc000000-0000-4000-8000-000000000003"
         const val claudeUsage = """{"five_hour":{"utilization":17}}"""
+
+        fun codexFixture() = Fixture { r ->
+            if (r.path.endsWith("/token")) {
+                val code = r.body.substringAfter("code=").substringBefore('&')
+                val workspace = if (code == "workspace") "two" else "one"
+                val principal = if (code == "user") "other" else "me"
+                val id = jwt("""{"email":"owner@example.invalid","https://api.openai.com/auth":{
+                    "chatgpt_user_id":"$principal","chatgpt_account_id":"$workspace"}}""")
+                return@Fixture 200 to """{"access_token":"$code","refresh_token":"grant-$code","id_token":"$id"}"""
+            }
+            if (r.bearer == "Bearer expired") return@Fixture 401 to "{}"
+            if (r.bearer == "Bearer offline") return@Fixture 503 to "{}"
+            val principal = when (r.bearer) {
+                "Bearer user", "Bearer conflict" -> "other"
+                "Bearer partial", "Bearer partial-again" -> null
+                else -> "me"
+            }
+            val plan = if (r.bearer == "Bearer second") "prolite" else "promax"
+            200 to """{"user_id":${Json.encodeToString(principal)},"account_id":"${r.target ?: "one"}",
+                "plan_type":"$plan","rate_limit":{"primary_window":{"used_percent":20}}}"""
+        }
+
         fun token(access: String, expired: Boolean = false) = OAuthTokenBundle(access, "stored-grant", email = "owner@example.invalid",
             expiresAtEpochMillis = if (expired) 1 else Long.MAX_VALUE)
         fun jwt(payload: String) = "e30.${base64UrlNoPadding(payload.encodeToByteArray())}.fixture"

@@ -15,6 +15,10 @@ The app currently focuses on a small workflow:
 - Refresh accounts, remove local account data, and optionally mask account emails in the UI.
 - Share selected quota readings with a paired device without sharing the provider login.
 
+Signing in to Codex again keeps the existing row and its manual sort position when the usage service confirms the same user and workspace. A different workspace or an unverified new login gets a separate row, even with the same email.
+
+If you already have duplicate Codex rows, **Sign in again** updates the selected row. **Add account** uses the first matching row in storage order. Neither action removes the other rows.
+
 ### Share quota accounts between your Mac and phone
 
 1. Sign in or import an account in QuotaDog on the Mac and refresh it once. In **Settings → Share from this computer**, choose **Enable host → Pair a phone**.

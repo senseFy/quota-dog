@@ -29,6 +29,7 @@ import saien.quotadog.AccountKey
 import saien.quotadog.AccountUiState
 import saien.quotadog.AppPreferences
 import saien.quotadog.AuthState
+import saien.quotadog.BrowserLoginStatus
 import saien.quotadog.DashboardLayout
 import saien.quotadog.EmailPrivacyMode
 import saien.quotadog.ProviderId
@@ -54,6 +55,67 @@ class SharedDashboardUiTest {
 
     @After fun restoreLocale() {
         Locale.setDefault(priorLocale)
+    }
+
+    @Test
+    fun signInAgainTargetsTheClickedCodexRowWhenEmailsMatch() {
+        val keys = listOf("one", "two").map { AccountKey(ProviderId.CODEX, it) }
+        val accounts = keys.map {
+            AccountUiState(it, added = true, authState = AuthState.RequiresRelogin, loginEmail = "owner@example.test")
+        }
+        var selected: AccountKey? = null
+        compose.setContent {
+            QuotaDogTheme(darkTheme = true) {
+                AccountCards(
+                    accounts = dashboardAccounts(accounts, emptyList()),
+                    isDesktop = true,
+                    layout = DashboardLayout.OneLine,
+                    phoneTitles = null,
+                    onRename = { _, _ -> },
+                    revealActionsOnHover = true,
+                    manualReorder = false,
+                    usageDisplayMode = UsageDisplayMode.Remaining,
+                    showProjectedUsage = false,
+                    sinkExhaustedAccounts = false,
+                    emailPrivacyMode = EmailPrivacyMode.Visible,
+                    callbackInput = { "" },
+                    onCallbackChange = { _, _ -> },
+                    onCompleteLogin = {},
+                    onReopenLogin = {},
+                    onSignInAgain = { selected = it },
+                    onRefresh = {},
+                    onRequestDelete = {},
+                    onMove = { _, _ -> },
+                )
+            }
+        }
+        compose.onAllNodesWithText("Sign in again")[1].performClick()
+        compose.runOnIdle { assertEquals(keys.last(), selected) }
+    }
+
+    @Test
+    fun codexSignInActionsAndStaleLoginWarningUseChineseResources() {
+        Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+        val account = AccountUiState(
+            accountKey = AccountKey(ProviderId.CODEX, "one"),
+            authState = AuthState.RequiresRelogin,
+            message = "Codex usage is unauthorized, please sign in again",
+        )
+        compose.setContent {
+            QuotaDogTheme(darkTheme = false) {
+                Column {
+                    val changed = account.copy(
+                        authState = AuthState.Error,
+                        browserLoginStatus = BrowserLoginStatus.TargetChanged,
+                    )
+                    AccountSignInDetails(account, "", {}, {}, {}, {})
+                    AccountSignInDetails(changed, "", {}, {}, {}, {})
+                }
+            }
+        }
+        compose.onNodeWithText("重新登录").assertIsDisplayed()
+        compose.onNodeWithText("请重新登录以刷新 Codex 用量。").assertIsDisplayed()
+        compose.onNodeWithText("所选账号已变更或移除，请重新发起登录。").assertIsDisplayed()
     }
 
     @Test fun phoneCardShowsClearHierarchyAndTucksNicknameIntoOverflowMenu() {
