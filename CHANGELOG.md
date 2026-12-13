@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.25 (37) — 2026-12-13
+
+Droid accounts refresh again, whether imported from the droid CLI or signed in with Factory. Imported droid CLI logins now follow the CLI's sign-in, so QuotaDog no longer signs the CLI out. If the CLI's sign-in has expired, run `droid` once, then refresh.
+
 ## 1.0.24 (36) — 2026-12-13
 
 Bugfix
