@@ -15,6 +15,8 @@ import kotlinx.serialization.json.longOrNull
  * AES-256-GCM encrypted under `~/.factory/` (the desktop source set decrypts it); the
  * legacy `auth.encrypted` and `auth.json` files carry the same JSON in plaintext.
  * `access_token` is a WorkOS JWT; email and expiry come from its claims.
+ * `active_organization_id` is a Factory organization ID. Without one, the CLI acts in the
+ * bearer's own organization, whose Factory ID is the JWT's `external_org_id`.
  */
 internal object DroidAuthParser {
     private const val FALLBACK_EXPIRY_MILLIS = 7L * 24L * 60L * 60L * 1000L
@@ -33,7 +35,7 @@ internal object DroidAuthParser {
         return OAuthTokenBundle(
             accessToken = accessToken,
             refreshToken = root.stringField("refresh_token") ?: "",
-            accountId = root.stringField("active_organization_id"),
+            accountId = root.stringField("active_organization_id") ?: jwtStringClaim(accessToken, "external_org_id"),
             email = jwtStringClaim(accessToken, "email"),
             expiresAtEpochMillis = jwtExpiryMillis(accessToken)
                 ?: Clock.System.now().toEpochMilliseconds() + FALLBACK_EXPIRY_MILLIS,

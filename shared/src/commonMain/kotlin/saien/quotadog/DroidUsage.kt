@@ -3,6 +3,7 @@ package saien.quotadog
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.parameter
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
@@ -36,11 +37,12 @@ internal data class DroidUsageSnapshot(
  *
  * - `GET https://api.factory.ai/api/billing/limits` — token-rate-limit pools
  *   (`standard` / `core`, each with `fiveHour` / `weekly` / `monthly` windows).
- * - `GET https://api.factory.ai/api/organization/subscription/usage?useCache=true` —
+ * - `GET https://api.factory.ai/api/organization/subscription/usage?useCache=true&userId=…` —
  *   legacy billing-period `standard` / `premium` ratios, used as a fallback.
- * - `GET https://api.factory.ai/api/app/auth/me` — account email and plan label.
+ * - `GET https://api.factory.ai/api/app/auth/me` — account email, plan label and organization.
  *
- * Authenticated with the WorkOS `access_token` from the droid CLI credentials.
+ * Authenticated with a WorkOS access token. Like the droid CLI, requests name the Factory
+ * organization they act in with `X-Factory-Org-Id`; without it, Factory uses the user's root one.
  */
 internal object DroidUsageFetcher {
     private const val API_BASE = "https://api.factory.ai"
@@ -51,14 +53,15 @@ internal object DroidUsageFetcher {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun fetch(httpClient: HttpClient, accessToken: String): DroidUsageSnapshot {
-        val billing = fetchBillingLimits(httpClient, accessToken)
-        val observed = if (billing != null) billingQuotaWindows(billing) else legacyQuotaWindows(fetchSubscriptionUsage(httpClient, accessToken))
+    suspend fun fetch(httpClient: HttpClient, accessToken: String, organizationId: String?): DroidUsageSnapshot {
+        val billing = fetchBillingLimits(httpClient, accessToken, organizationId)
+        val observed = if (billing != null) billingQuotaWindows(billing)
+            else legacyQuotaWindows(fetchSubscriptionUsage(httpClient, accessToken, organizationId))
         val localQuota = droidLocalQuota(observed, billing?.extraUsageBalanceCents)
         if (!localQuota.hasAccountReading) {
             throw ProviderException(AuthState.Error, "Droid did not report quota data for this account.")
         }
-        val identity = runCatching { fetchAuthMe(httpClient, accessToken) }.getOrNull()
+        val identity = runCatching { fetchAuthMe(httpClient, accessToken, organizationId) }.getOrNull()
         return DroidUsageSnapshot(
             email = identity?.email,
             planLabel = identity?.planLabel,
@@ -69,9 +72,9 @@ internal object DroidUsageFetcher {
         )
     }
 
-    private suspend fun fetchBillingLimits(httpClient: HttpClient, accessToken: String): DroidBillingLimits? {
+    private suspend fun fetchBillingLimits(httpClient: HttpClient, accessToken: String, organizationId: String?): DroidBillingLimits? {
         val response = httpClient.get("$API_BASE/api/billing/limits") {
-            applyDroidHeaders(accessToken)
+            applyDroidHeaders(accessToken, organizationId)
         }
         if (!response.status.isSuccess()) return null
         val text = response.bodyAsText()
@@ -79,28 +82,32 @@ internal object DroidUsageFetcher {
             ?.takeIf { it.usesTokenRateLimitsBilling && (it.standard != null || it.core != null || it.extraUsageBalanceCents != null) }
     }
 
-    private suspend fun fetchSubscriptionUsage(httpClient: HttpClient, accessToken: String): JsonObject {
-        val response = httpClient.get("$API_BASE/api/organization/subscription/usage?useCache=true") {
-            applyDroidHeaders(accessToken)
+    private suspend fun fetchSubscriptionUsage(httpClient: HttpClient, accessToken: String, organizationId: String?): JsonObject {
+        val response = httpClient.get("$API_BASE/api/organization/subscription/usage") {
+            parameter("useCache", "true")
+            // Without a userId, Factory reads it as a request for other users' usage, which needs a manager.
+            DroidAuthParser.jwtStringClaim(accessToken, "sub")?.let { parameter("userId", it) }
+            applyDroidHeaders(accessToken, organizationId)
         }
         return parseJsonResponse(response, "Droid usage")
     }
 
-    private suspend fun fetchAuthMe(httpClient: HttpClient, accessToken: String): DroidIdentity {
+    private suspend fun fetchAuthMe(httpClient: HttpClient, accessToken: String, organizationId: String?): DroidIdentity {
         val response = httpClient.get("$API_BASE/api/app/auth/me") {
-            applyDroidHeaders(accessToken)
+            applyDroidHeaders(accessToken, organizationId)
         }
         if (!response.status.isSuccess()) return DroidIdentity(null, null)
         return parseAuthMeJson(response.bodyAsText())
     }
 
-    private fun io.ktor.client.request.HttpRequestBuilder.applyDroidHeaders(accessToken: String) {
+    private fun io.ktor.client.request.HttpRequestBuilder.applyDroidHeaders(accessToken: String, organizationId: String?) {
         header("Authorization", "Bearer $accessToken")
         header("Accept", "application/json")
         header("Content-Type", "application/json")
         header("Origin", APP_BASE)
         header("Referer", "$APP_BASE/")
         header("x-factory-client", "web-app")
+        organizationId?.let { header("X-Factory-Org-Id", it) }
     }
 
     private suspend fun parseJsonResponse(response: HttpResponse, label: String): JsonObject {
@@ -211,7 +218,7 @@ internal object DroidUsageFetcher {
         return windows
     }
 
-    // Neither billing/limits nor the unfiltered legacy organization/subscription/usage response
+    // Neither billing/limits nor the legacy organization/subscription/usage response
     // identifies the seat owning its pools. /auth/me membership and an active org are NOT sufficient.
     internal fun droidLocalQuota(windows: List<QuotaWindow>, extraCents: Long?) = LocalQuota(
         ProviderId.DROID, windows, extraCents?.takeIf { it >= 0 }?.let { QuotaDetails.Droid(it) },

@@ -320,6 +320,7 @@ class QuotaDogClient(
     private val callbackServer: OAuthCallbackServer = PlatformOAuthCallbackServer(),
     private val httpClient: HttpClient = saien.quotadog.hostsync.providerClient(),
     private val cursorCredentials: () -> OAuthTokenBundle = ::loadCursorCredentialsFromLocalApp,
+    private val droidCredentials: () -> OAuthTokenBundle = ::loadDroidCredentialsFromCli,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -516,10 +517,11 @@ class QuotaDogClient(
     }
 
     suspend fun importDroidAccount(): AccountKey {
-        var token = loadDroidCredentialsFromCli()
+        // The CLI keeps renewing this session and retires each refresh token it uses. Never keep one.
+        var token = droidCredentials().copy(refreshToken = "")
         if (token.email.isNullOrBlank()) {
             val identified = runCatching {
-                DroidUsageFetcher.fetch(httpClient, token.accessToken)
+                DroidUsageFetcher.fetch(httpClient, token.accessToken, token.droidFactoryOrg())
             }.getOrNull()
             if (!identified?.email.isNullOrBlank()) {
                 token = token.copy(email = identified.email)
@@ -590,8 +592,9 @@ class QuotaDogClient(
             ProviderId.DROID -> fetchDroidUsage(token)
             ProviderId.AMP -> fetchAmpUsage(token)
         }
-        if (key.providerId == ProviderId.DROID && token.accountId != null && reading.quotaTarget != null &&
-            reading.quotaTarget.substringAfter(':') != token.accountId) throw changedTarget()
+        val droidOrg = if (key.providerId == ProviderId.DROID) token.droidFactoryOrg() else null
+        if (droidOrg != null && reading.quotaTarget != null &&
+            reading.quotaTarget.substringAfter(':') != droidOrg) throw changedTarget()
         // The locally queried bearer may now see a different effective quota target, or the
         // provider may no longer identify it. Preserve that *new local* observation, but make
         // the old grant unusable before publication. Null/null is itself an observed scope.
@@ -606,6 +609,8 @@ class QuotaDogClient(
 
     private suspend fun ensureFreshToken(provider: ProviderId, stored: OAuthTokenBundle): OAuthTokenBundle {
         if (!stored.isExpired() || provider == ProviderId.DEVIN) return stored
+        // Replaying a copy of the droid CLI's refresh token could sign the CLI out.
+        if (provider == ProviderId.DROID && !stored.ownsDroidSession()) return renewFromDroidCli(stored)
         if (stored.refreshToken.isBlank()) throw ProviderException(AuthState.RequiresRelogin,
             "${provider.displayName} credentials expired. Sign in or import this account again.")
         // Cursor delegates renewals to its app. A display email or subscription tier is never
@@ -621,6 +626,18 @@ class QuotaDogClient(
             candidate
         } else refreshToken(provider, stored)
         return renewed.withIdentityFrom(stored, provider)
+    }
+
+    /** A droid CLI login renews only through the CLI, which must still hold the same WorkOS session. */
+    private fun renewFromDroidCli(stored: OAuthTokenBundle): OAuthTokenBundle {
+        val cli = runCatching { droidCredentials() }.getOrElse { error ->
+            throw if (error is ProviderException && error.state == AuthState.NotConfigured) droidCliSignInEnded() else error
+        }
+        val session = stored.accessToken.jwtStringClaim("sid")
+        if (session == null || cli.accessToken.jwtStringClaim("sid") != session) throw droidCliSignInEnded()
+        if (cli.isExpired()) throw ProviderException(AuthState.RequiresRelogin,
+            "The droid CLI sign-in has expired. Run `droid` once to renew it, then refresh.")
+        return cli.withIdentityFrom(stored, ProviderId.DROID).copy(refreshToken = "")
     }
 
     private suspend fun exchangeCode(
@@ -896,7 +913,7 @@ class QuotaDogClient(
     }
 
     private suspend fun fetchDroidUsage(token: OAuthTokenBundle): ProviderUsageSnapshot {
-        val usage = DroidUsageFetcher.fetch(httpClient, token.accessToken)
+        val usage = DroidUsageFetcher.fetch(httpClient, token.accessToken, token.droidFactoryOrg())
         return ProviderUsageSnapshot(
             providerId = ProviderId.DROID,
             authState = AuthState.LoggedIn,
@@ -2130,11 +2147,21 @@ private fun checkIdentity(before: String?, after: String?) {
     if (before != null && after != null && before != after) throw changedTarget()
 }
 
-private fun OAuthTokenBundle.withDroidTarget(): OAuthTokenBundle {
-    val org = accessToken.jwtStringClaim("org_id")
-    checkIdentity(accountId, org)
-    return copy(accountId = accountId ?: org)
-}
+private fun droidCliSignInEnded() = ProviderException(AuthState.RequiresRelogin,
+    "The droid CLI is no longer signed in with this login. Run `droid`, sign in, then import again.")
+
+// Factory and WorkOS give an organization different IDs. Factory's own ID is the droid CLI's
+// `active_organization_id`, auth/me's `organization.id` and the `X-Factory-Org-Id` header. WorkOS
+// uses `org_...`, the bearer's `org_id` claim, and carries the Factory ID as `external_org_id`.
+// A Factory sign-in in QuotaDog stores the WorkOS ID of its own session. A droid CLI import stores
+// the CLI's Factory ID, which can also name a sub-organization; Factory and auth/me verify that one.
+private fun OAuthTokenBundle.withDroidTarget(): OAuthTokenBundle =
+    copy(accountId = accountId ?: accessToken.jwtStringClaim("org_id"))
+
+private fun OAuthTokenBundle.ownsDroidSession() = accountId != null && accountId == accessToken.jwtStringClaim("org_id")
+
+private fun OAuthTokenBundle.droidFactoryOrg(): String? =
+    if (ownsDroidSession()) accessToken.jwtStringClaim("external_org_id") else accountId
 
 private fun OAuthTokenBundle.withIdentityFrom(previous: OAuthTokenBundle, provider: ProviderId): OAuthTokenBundle {
     checkIdentity(previous.accountId, accountId)
@@ -2145,8 +2172,7 @@ private fun OAuthTokenBundle.withIdentityFrom(previous: OAuthTokenBundle, provid
         val after = listOfNotNull(accessToken.jwtStringClaim(claim), idToken?.jwtStringClaim(claim))
         if ((before + after).distinct().size > 1) throw changedTarget()
     }
-    // Factory selects the organization in the bearer, not a billing request header. The
-    // renewed WorkOS credential must confirm the organization requested with the stored grant.
+    // A renewed WorkOS credential must confirm the organization the stored grant requested.
     if (provider == ProviderId.DROID && previous.accountId != null && accountId == null) throw changedTarget()
     return copy(
         refreshToken = refreshToken.ifBlank { previous.refreshToken },

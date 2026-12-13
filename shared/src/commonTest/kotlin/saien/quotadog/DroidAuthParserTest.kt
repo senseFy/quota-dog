@@ -90,4 +90,11 @@ class DroidAuthParserTest {
         assertEquals("", token.refreshToken)
         assertNotNull(token.accessToken)
     }
+
+    @Test
+    fun fallsBackToTheBearersFactoryOrganization() {
+        val jwt = unsignedJwt(base64UrlNoPadding("""{"org_id":"org_01ABC","external_org_id":"factoryOrg"}""".encodeToByteArray()))
+        val token = DroidAuthParser.parseAuthJson("""{"access_token": "$jwt", "refresh_token": "rt"}""")
+        assertEquals("factoryOrg", token.accountId)
+    }
 }

@@ -419,38 +419,104 @@ class LocalLoginBindingTest {
         }
     }
 
-    @Test fun factoryChecksRenewedOrganizationAndGrokUsesItsOwnStoredGrant() = runBlocking {
+    @Test fun grokUsesItsOwnStoredGrant() = runBlocking {
         Fixture { r ->
             when {
-                "grant_type=refresh_token" in r.body && "refresh_token=factory" in r.body ->
-                    200 to """{"access_token":"factory-new","organization_id":"org-a"}"""
                 "grant_type=refresh_token" in r.body && "refresh_token=grok" in r.body ->
                     200 to """{"access_token":"grok-new"}"""
-                r.path.endsWith("/billing/limits") -> 200 to """{"usesTokenRateLimitsBilling":true,"limits":{"standard":{"fiveHour":{"usedPercent":2}}}}"""
-                r.path.endsWith("/auth/me") -> 200 to """{"organization":{"id":"org-a"}}"""
                 r.path.endsWith("/billing") -> 200 to """{"config":{"creditUsagePercent":27,"subscriptionTier":"super"}}"""
                 else -> 401 to "{}"
             }
         }.use { f ->
-            for ((provider, name) in listOf(ProviderId.DROID to "factory", ProviderId.GROK to "grok")) {
-                val key = f.tokens.save(provider, token(name, true).copy(refreshToken = name, accountId = "org-a"))
-                val grant = assertNotNull(f.store.currentLogin(key)); assertTrue(f.store.refresh(key, grant))
-                assertEquals(grant, f.store.state.value.accounts[key]?.snapshot?.loginTag)
-                assertEquals("$name-new", f.tokens.load(key)?.accessToken)
-                assertEquals(name, f.tokens.load(key)?.refreshToken)
-                assertEquals("Bearer $name-new", f.requests.last().bearer)
-            }
-            assertTrue("organization_id=org-a" in f.requests.first().body)
-            val other = f.tokens.save(ProviderId.DROID, token("different", true).copy(refreshToken = "factory", accountId = "org-b"))
-            val before = f.tokens.load(other); val requests = f.requests.size
-            assertFalse(f.store.refresh(other)); assertEquals(before, f.tokens.load(other)); assertEquals(requests + 1, f.requests.size)
-            assertTrue("organization_id=org-b" in f.requests.last().body)
-            val badJwt = f.tokens.save(ProviderId.DROID, token(jwt("""{"org_id":"org-a"}""")).copy(accountId = "org-b"))
-            assertFalse(f.store.refresh(badJwt)); assertEquals(requests + 1, f.requests.size)
-            val badBilling = f.tokens.save(ProviderId.DROID, token("valid-bearer").copy(accountId = "org-b"))
-            assertFalse(f.store.refresh(badBilling)); assertNull(f.store.state.value.accounts[badBilling]?.snapshot)
+            val key = f.tokens.save(ProviderId.GROK, token("grok", true).copy(refreshToken = "grok", accountId = "org-a"))
+            val grant = assertNotNull(f.store.currentLogin(key)); assertTrue(f.store.refresh(key, grant))
+            assertEquals(grant, f.store.state.value.accounts[key]?.snapshot?.loginTag)
+            assertEquals("grok-new", f.tokens.load(key)?.accessToken)
+            assertEquals("grok", f.tokens.load(key)?.refreshToken)
+            assertEquals("Bearer grok-new", f.requests.last().bearer)
             val rejected = f.tokens.save(ProviderId.GROK, token("rejected", true))
             assertFalse(f.store.refresh(rejected)); assertEquals("rejected", f.tokens.load(rejected)?.accessToken)
+        }
+    }
+
+    @Test fun factoryReadsAndVerifiesTheOrganizationEachLoginNames() = runBlocking {
+        factoryFixture().use { f ->
+            // A Factory sign-in stores the WorkOS ID of its organization, a droid CLI import the CLI's Factory ID.
+            for ((stored, sent) in listOf("org_A" to "factoryA", "factoryA" to "factoryA", "factorySub" to "factorySub")) {
+                val key = f.tokens.save(ProviderId.DROID, token(factoryJwt()).copy(refreshToken = "", accountId = stored))
+                assertTrue(f.store.refresh(key), stored)
+                assertEquals(listOf(sent, sent), f.requests.takeLast(2).map { it.org })
+                assertEquals(stored, f.tokens.load(key)?.accountId)
+            }
+            // Factory answered for an organization other than the requested one.
+            val unconfirmed = f.tokens.save(ProviderId.DROID, token(factoryJwt()).copy(refreshToken = "", accountId = "factoryOther"))
+            assertFalse(f.store.refresh(unconfirmed)); assertNull(f.store.state.value.accounts[unconfirmed]?.snapshot)
+            assertEquals(0, f.droidLookups.get())
+        }
+    }
+
+    @Test fun factoryLegacyUsageAsksForTheSignedInUser() = runBlocking {
+        factoryFixture().use { f ->
+            val key = f.tokens.save(ProviderId.DROID, token(factoryJwt()).copy(refreshToken = "", accountId = "legacyOrg"))
+            assertTrue(f.store.refresh(key))
+            val usage = f.requests.single { it.path.endsWith("/subscription/usage") }
+            assertEquals("legacyOrg", usage.org)
+            assertEquals(setOf("useCache=true", "userId=user_1"), usage.query.orEmpty().split('&').toSet())
+        }
+    }
+
+    @Test fun factorySignInRenewsOnlyItsOwnWorkosOrganization() = runBlocking {
+        factoryFixture().use { f ->
+            val key = f.tokens.save(ProviderId.DROID, token(factoryJwt(), true).copy(refreshToken = "own-grant", accountId = "org_A"))
+            val grant = assertNotNull(f.store.currentLogin(key)); assertTrue(f.store.refresh(key, grant))
+            assertEquals(grant, f.store.state.value.accounts[key]?.snapshot?.loginTag)
+            val renewal = f.requests.first().body
+            assertTrue("refresh_token=own-grant" in renewal && "organization_id=org_A" in renewal, renewal)
+            assertEquals(factoryJwt(iat = 2), f.tokens.load(key)?.accessToken)
+            assertEquals("own-grant-2", f.tokens.load(key)?.refreshToken)
+            assertEquals("factoryA", f.requests.last().org)
+
+            val other = f.tokens.save(ProviderId.DROID,
+                token(factoryJwt(org = "org_B", factoryOrg = "factoryB"), true).copy(refreshToken = "other-grant", accountId = "org_B"))
+            val before = f.tokens.load(other); val requests = f.requests.size
+            assertFalse(f.store.refresh(other)); assertEquals(before, f.tokens.load(other)); assertEquals(requests + 1, f.requests.size)
+            assertTrue("organization_id=org_B" in f.requests.last().body)
+            assertEquals(0, f.droidLookups.get())
+        }
+    }
+
+    @Test fun droidCliLoginRenewsOnlyThroughTheCli() = runBlocking {
+        factoryFixture().use { f ->
+            fun cli(session: String = "session_cli", org: String = "factoryA", expired: Boolean = false) =
+                token(factoryJwt(session = session, iat = 2), expired).copy(refreshToken = "cli-grant", accountId = org)
+            f.droidCli = { cli() }
+            val imported = f.client.importDroidAccount()
+            assertEquals("", f.tokens.load(imported)?.refreshToken)
+            assertEquals("factoryA", f.tokens.load(imported)?.accountId)
+
+            // Imported by an earlier version, which kept the CLI's refresh token.
+            val key = f.tokens.save(ProviderId.DROID,
+                token(factoryJwt(session = "session_cli"), true).copy(refreshToken = "cli-grant", accountId = "factoryA"))
+            val grant = assertNotNull(f.store.currentLogin(key))
+            for ((lookup, message) in listOf<Pair<() -> OAuthTokenBundle, String>>(
+                { cli(expired = true) } to "Run `droid` once",
+                { cli(session = "session_new") } to "import again",
+                { cli(org = "factorySub") } to "could not be verified",
+                { throw ProviderException(AuthState.Error, "Keychain is locked.") } to "Keychain is locked.",
+            )) {
+                f.droidCli = lookup
+                assertFalse(f.store.refresh(key, grant), message)
+                val shown = f.store.state.value.accounts[key]?.message.orEmpty()
+                assertTrue(message in shown, shown)
+            }
+            assertTrue(f.requests.isEmpty())
+
+            f.droidCli = { cli() }
+            assertTrue(f.store.refresh(key, grant))
+            assertEquals(grant, f.store.state.value.accounts[key]?.snapshot?.loginTag)
+            assertEquals(cli().accessToken, f.tokens.load(key)?.accessToken)
+            assertEquals("", f.tokens.load(key)?.refreshToken)
+            assertTrue(f.requests.none { it.path.endsWith("/authenticate") })
         }
     }
 
@@ -489,7 +555,10 @@ class LocalLoginBindingTest {
         }
     }
 
-    private data class Request(val path: String, val body: String, val target: String?, val bearer: String?)
+    private data class Request(
+        val path: String, val body: String, val target: String?, val bearer: String?,
+        val org: String? = null, val query: String? = null,
+    )
 
     /** Always loopback; no provider, browser, callback, real token storage or local CLI is used. */
     private class Fixture(handler: (Request) -> Pair<Int, String>) : AutoCloseable {
@@ -498,12 +567,15 @@ class LocalLoginBindingTest {
         val tokens = SettingsTokenStore(MapSettings())
         val snapshots = SettingsUsageSnapshotStore(MapSettings())
         var cursor: OAuthTokenBundle? = null
+        var droidCli: () -> OAuthTokenBundle = { error("Unexpected droid CLI lookup") }
+        val droidLookups = AtomicInteger()
         private val workers = Executors.newCachedThreadPool()
         private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             executor = workers
             createContext("/") { r ->
                 val request = Request(r.requestURI.path, r.requestBody.bufferedReader().use { it.readText() },
-                    r.requestHeaders.getFirst("Chatgpt-Account-Id"), r.requestHeaders.getFirst("Authorization"))
+                    r.requestHeaders.getFirst("Chatgpt-Account-Id"), r.requestHeaders.getFirst("Authorization"),
+                    r.requestHeaders.getFirst("X-Factory-Org-Id"), r.requestURI.rawQuery)
                 requests += request
                 val (status, body) = handler(request)
                 val bytes = body.encodeToByteArray()
@@ -520,10 +592,11 @@ class LocalLoginBindingTest {
         }
         private var browserCode: String? = null
         private val callbacks = Channel<String?>(Channel.UNLIMITED)
-        private val client = QuotaDogClient(
+        val client = QuotaDogClient(
             tokenStore = tokens,
             httpClient = http,
             cursorCredentials = { checkNotNull(cursor) { "Unexpected CLI lookup" } },
+            droidCredentials = { droidLookups.incrementAndGet(); droidCli() },
             browserLauncher = object : BrowserLauncher {
                 override fun open(url: String): Boolean {
                     val query = Url(url).parameters
@@ -579,5 +652,25 @@ class LocalLoginBindingTest {
         fun token(access: String, expired: Boolean = false) = OAuthTokenBundle(access, "stored-grant", email = "owner@example.invalid",
             expiresAtEpochMillis = if (expired) 1 else Long.MAX_VALUE)
         fun jwt(payload: String) = "e30.${base64UrlNoPadding(payload.encodeToByteArray())}.fixture"
+
+        /** WorkOS names the organization `org_...` and carries Factory's own ID as `external_org_id`. */
+        fun factoryJwt(org: String = "org_A", factoryOrg: String = "factoryA", session: String = "session_own", iat: Int = 1) =
+            jwt("""{"sub":"user_1","sid":"$session","org_id":"$org","external_org_id":"$factoryOrg","iat":$iat}""")
+
+        /** Factory acts in the organization `X-Factory-Org-Id` names if the user belongs to it, else in the root one. */
+        fun factoryFixture() = Fixture { r ->
+            val org = r.org?.takeIf { it in setOf("factoryA", "factorySub", "legacyOrg") } ?: "factoryA"
+            when {
+                r.path.endsWith("/authenticate") && "refresh_token=own-grant" in r.body ->
+                    200 to """{"access_token":"${factoryJwt(iat = 2)}","refresh_token":"own-grant-2","organization_id":"org_A"}"""
+                r.path.endsWith("/authenticate") && "refresh_token=other-grant" in r.body ->
+                    200 to """{"access_token":"${factoryJwt(iat = 3)}","organization_id":"org_A"}"""
+                r.path.endsWith("/billing/limits") && org == "legacyOrg" -> 200 to """{"usesTokenRateLimitsBilling":false}"""
+                r.path.endsWith("/billing/limits") -> 200 to """{"usesTokenRateLimitsBilling":true,"limits":{"standard":{"fiveHour":{"usedPercent":2}}}}"""
+                r.path.endsWith("/subscription/usage") -> 200 to """{"usage":{"standard":{"usedRatio":0.25}}}"""
+                r.path.endsWith("/auth/me") -> 200 to """{"organization":{"id":"$org","workosOrgId":"org_A"}}"""
+                else -> 401 to "{}"
+            }
+        }
     }
 }
