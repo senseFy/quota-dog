@@ -44,6 +44,25 @@ static const NSUInteger QDMaxWindows = 3;
 static const NSUInteger QDMaxResetCredits = 4;
 static const CGFloat QDAccountRefreshSize = 18.0;
 static const CGFloat QDAccountRefreshGap = 4.0;
+static const CGFloat QDHeaderRefreshGlyphSize = 15.0;
+static const CGFloat QDAccountRefreshGlyphSize = 12.0;
+/// Spin bookkeeping key for the header refresh. Account ids always contain a colon.
+static NSString * const QDHeaderRefreshKey = @"header";
+
+// Mirrors QdShapes.xs and .sm.
+static const CGFloat QDRadiusXs = 4.0;
+static const CGFloat QDRadiusSm = 6.0;
+
+// Mirrors QdMotion, in seconds.
+static const CFTimeInterval QDMotionFast = 0.10;
+static const CFTimeInterval QDMotionInteractive = 0.12;
+static const CFTimeInterval QDMotionNormal = 0.18;
+static const CFTimeInterval QDMotionSpinner = 0.90;
+
+/// Hover and press washes are the text color at low alpha, so one pair shows on the panel and on
+/// its tinted header and footer bands, in either theme.
+static const CGFloat QDHoverInkAlpha = 0.06;
+static const CGFloat QDPressedInkAlpha = 0.10;
 
 // Compact, Fold full, and One line: a one-line header, then one line per window.
 static const CGFloat QDDensePadY = 8.0;
@@ -124,6 +143,8 @@ typedef struct {
     NSColor *codexAccent;
     NSColor *claudeAccent;
     NSColor *grokAccent;
+    NSColor *cursorAccent;
+    NSColor *antigravityAccent;
     NSColor *devinAccent;
     NSColor *droidAccent;
     NSColor *ampAccent;
@@ -157,6 +178,8 @@ static QDPalette QDLightPalette(void) {
         .codexAccent = QDHex(0x2A322E),
         .claudeAccent = QDHex(0xB75C2C),
         .grokAccent = QDHex(0x111111),
+        .cursorAccent = QDHex(0x3D7A72),
+        .antigravityAccent = QDHex(0x3B6FA8),
         .devinAccent = QDHex(0x4C4A6E),
         .droidAccent = QDHex(0xC76B2D),
         .ampAccent = QDHex(0xB83D32),
@@ -184,6 +207,8 @@ static QDPalette QDDarkPalette(void) {
         .codexAccent = QDHex(0xD2D7D4),
         .claudeAccent = QDHex(0xE0936C),
         .grokAccent = QDHex(0xE6E6E6),
+        .cursorAccent = QDHex(0x6BB8AE),
+        .antigravityAccent = QDHex(0x8AB0D8),
         .devinAccent = QDHex(0xB0AFD6),
         .droidAccent = QDHex(0xE29A6B),
         .ampAccent = QDHex(0xE58278),
@@ -241,6 +266,8 @@ static BOOL QDIsRemainingDisplayMode(NSDictionary *state) {
 static NSColor *QDProviderAccent(NSString *provider, QDPalette palette) {
     if ([provider isEqualToString:@"CLAUDE_CODE"]) return palette.claudeAccent;
     if ([provider isEqualToString:@"GROK"]) return palette.grokAccent;
+    if ([provider isEqualToString:@"CURSOR"]) return palette.cursorAccent;
+    if ([provider isEqualToString:@"ANTIGRAVITY"]) return palette.antigravityAccent;
     if ([provider isEqualToString:@"DEVIN"]) return palette.devinAccent;
     if ([provider isEqualToString:@"DROID"]) return palette.droidAccent;
     if ([provider isEqualToString:@"AMP"]) return palette.ampAccent;
@@ -256,6 +283,12 @@ static NSString * const kQDPathClaudeCode =
 
 static NSString * const kQDPathGrok =
     @"M9.27,15.29l7.978,-5.897c0.391,-0.29 0.95,-0.177 1.137,0.272c0.98,2.369 0.542,5.215 -1.41,7.169c-1.951,1.954 -4.667,2.382 -7.149,1.406l-2.711,1.257c3.889,2.661 8.611,2.003 11.562,-0.953c2.341,-2.344 3.066,-5.539 2.388,-8.42l0.006,0.007c-0.983,-4.232 0.242,-5.924 2.75,-9.383c0.06,-0.082 0.12,-0.164 0.179,-0.248l-3.301,3.305v-0.01L9.267,15.292M7.623,16.723c-2.792,-2.67 -2.31,-6.801 0.071,-9.184c1.761,-1.763 4.647,-2.483 7.166,-1.425l2.705,-1.25a7.808,7.808 0,0 0,-1.829 -1A8.975,8.975 0,0 0,5.984 5.83c-2.533,2.536 -3.33,6.436 -1.962,9.764c1.022,2.487 -0.653,4.246 -2.34,6.022c-0.599,0.63 -1.199,1.259 -1.682,1.925l7.62,-6.815";
+
+static NSString * const kQDPathCursor =
+    @"M22.106,5.68L12.5,0.135a0.998,0.998 0,0 0,-0.998 0L1.893,5.68a0.84,0.84 0,0 0,-0.419 0.726v11.186c0,0.3 0.16,0.577 0.42,0.727l9.607,5.547a0.999,0.999 0,0 0,0.998 0l9.608,-5.547a0.84,0.84 0,0 0,0.42 -0.727V6.407a0.84,0.84 0,0 0,-0.42 -0.726zm-0.603,1.176L12.228,22.92c-0.063,0.108 -0.228,0.064 -0.228,-0.061V12.34a0.59,0.59 0,0 0,-0.295 -0.51l-9.11,-5.26c-0.107,-0.062 -0.063,-0.228 0.062,-0.228h18.55c0.264,0 0.428,0.286 0.296,0.514z";
+
+static NSString * const kQDPathAntigravity =
+    @"M21.751,22.607c1.34,1.005 3.35,0.335 1.508,-1.508C17.73,15.74 18.904,1 12.037,1 5.17,1 6.342,15.74 0.815,21.1c-2.01,2.009 0.167,2.511 1.507,1.506 5.192,-3.517 4.857,-9.714 9.715,-9.714 4.857,0 4.522,6.197 9.714,9.715z";
 
 // Devin mark from lobehub icons-static-svg 1.95.0 (icons/devin.svg).
 static NSString * const kQDPathDevin =
@@ -273,6 +306,8 @@ static NSString * const kQDPathAmp =
 static CGFloat QDProviderIconScale(NSString *provider) {
     if ([provider isEqualToString:@"CLAUDE_CODE"]) return 0.76;
     if ([provider isEqualToString:@"GROK"]) return 0.76;
+    if ([provider isEqualToString:@"CURSOR"]) return 0.72;
+    if ([provider isEqualToString:@"ANTIGRAVITY"]) return 0.74;
     if ([provider isEqualToString:@"DEVIN"]) return 0.74;
     if ([provider isEqualToString:@"DROID"]) return 0.78;
     if ([provider isEqualToString:@"AMP"]) return 0.84;
@@ -282,6 +317,8 @@ static CGFloat QDProviderIconScale(NSString *provider) {
 static NSString *QDProviderPathData(NSString *provider) {
     if ([provider isEqualToString:@"CLAUDE_CODE"]) return kQDPathClaudeCode;
     if ([provider isEqualToString:@"GROK"]) return kQDPathGrok;
+    if ([provider isEqualToString:@"CURSOR"]) return kQDPathCursor;
+    if ([provider isEqualToString:@"ANTIGRAVITY"]) return kQDPathAntigravity;
     if ([provider isEqualToString:@"DEVIN"]) return kQDPathDevin;
     if ([provider isEqualToString:@"DROID"]) return kQDPathDroid;
     if ([provider isEqualToString:@"AMP"]) return kQDPathAmp;
@@ -485,23 +522,126 @@ static NSImage *QDProviderLogoImage(NSString *provider, NSColor *tint, CGFloat p
 }
 @end
 
+/// Fades a color by scaling its alpha, so a clear fill stays clear. Setting the alpha instead
+/// turns clearColor (black at zero alpha) into a gray disc.
+static NSColor *QDFaded(NSColor *color, CGFloat factor) {
+    return color ? [color colorWithAlphaComponent:color.alphaComponent * factor] : nil;
+}
+
+/// Compose's FastOutSlowInEasing, the curve behind QdTheme's color and indicator tweens.
+static CAMediaTimingFunction *QDStandardEasing(void) {
+    return [CAMediaTimingFunction functionWithControlPoints:0.4f :0.0f :0.2f :1.0f];
+}
+
+/// Quadratic ease-out: leaves at the speed it starts with and slows evenly to rest.
+static CAMediaTimingFunction *QDDecelerateEasing(void) {
+    return [CAMediaTimingFunction functionWithControlPoints:1.0f / 3.0f :2.0f / 3.0f :2.0f / 3.0f :1.0f];
+}
+
+/// Sets a color property on a layer, fading from the color on screen when duration > 0.
+static void QDSetLayerColor(CALayer *layer, NSString *key, NSColor *color, CFTimeInterval duration) {
+    id target = (__bridge id)(color ?: [NSColor clearColor]).CGColor;
+    if (duration > 0.0) {
+        CALayer *shown = layer.presentationLayer ?: layer;
+        id current = [shown valueForKey:key] ?: (__bridge id)[NSColor clearColor].CGColor;
+        if (!CGColorEqualToColor((__bridge CGColorRef)current, (__bridge CGColorRef)target)) {
+            CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:key];
+            fade.fromValue = current;
+            fade.toValue = target;
+            fade.duration = duration;
+            fade.timingFunction = QDStandardEasing();
+            [layer addAnimation:fade forKey:key];
+        }
+    } else {
+        [layer removeAnimationForKey:key];
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [layer setValue:target forKey:key];
+    [CATransaction commit];
+}
+
+/// The short clockwise arc of radius r from `from` to `to` where y grows downward (SVG `a r r 0 0 1`).
+static void QDAddClockwiseArc(CGMutablePathRef path, const CGAffineTransform *transform,
+                              CGPoint from, CGPoint to, CGFloat r) {
+    CGFloat hx = (from.x - to.x) / 2.0;
+    CGFloat hy = (from.y - to.y) / 2.0;
+    CGFloat half = hx * hx + hy * hy;
+    CGFloat k = sqrt(MAX(0.0, (r * r - half) / half));
+    CGFloat cx = (from.x + to.x) / 2.0 + k * hy;
+    CGFloat cy = (from.y + to.y) / 2.0 - k * hx;
+    // Angles grow clockwise on screen where y runs down, which Quartz calls counterclockwise.
+    CGPathAddArc(path, transform, cx, cy, r,
+                 atan2(from.y - cy, from.x - cx), atan2(to.y - cy, to.x - cx), false);
+}
+
+/// Lucide refresh-cw (the main window's QdRefreshIcon) drawn `size` points wide. Both arrows circle
+/// the center, so the glyph turns in place. `flipped` tells whether the target space's y runs down.
+static CGPathRef QDCreateRefreshGlyphPath(CGFloat size, BOOL flipped) {
+    CGFloat s = size / 24.0;
+    CGAffineTransform t = flipped
+        ? CGAffineTransformMakeScale(s, s)
+        : CGAffineTransformMake(s, 0.0, 0.0, -s, 0.0, size);
+    CGMutablePathRef path = CGPathCreateMutable();
+    CGPathMoveToPoint(path, &t, 3.0, 12.0);
+    QDAddClockwiseArc(path, &t, CGPointMake(3.0, 12.0), CGPointMake(12.0, 3.0), 9.0);
+    QDAddClockwiseArc(path, &t, CGPointMake(12.0, 3.0), CGPointMake(18.74, 5.74), 9.75);
+    CGPathAddLineToPoint(path, &t, 21.0, 8.0);
+    CGPathMoveToPoint(path, &t, 21.0, 3.0);
+    CGPathAddLineToPoint(path, &t, 21.0, 8.0);
+    CGPathAddLineToPoint(path, &t, 16.0, 8.0);
+    CGPathMoveToPoint(path, &t, 21.0, 12.0);
+    QDAddClockwiseArc(path, &t, CGPointMake(21.0, 12.0), CGPointMake(12.0, 21.0), 9.0);
+    QDAddClockwiseArc(path, &t, CGPointMake(12.0, 21.0), CGPointMake(5.26, 18.26), 9.75);
+    CGPathAddLineToPoint(path, &t, 3.0, 16.0);
+    CGPathMoveToPoint(path, &t, 8.0, 16.0);
+    CGPathAddLineToPoint(path, &t, 3.0, 16.0);
+    CGPathAddLineToPoint(path, &t, 3.0, 21.0);
+    return path;
+}
+
+static CFTimeInterval QDSpinPhase(CFTimeInterval startedAt, CFTimeInterval at) {
+    return fmod(MAX(0.0, at - startedAt), QDMotionSpinner);
+}
+
+/// Spin time from where a spin stopped to the next upright pose. The glyph looks the same after
+/// half a turn, so that is never more than half a turn away.
+static CFTimeInterval QDSpinTimeToUpright(CFTimeInterval startedAt, CFTimeInterval stoppedAt) {
+    CFTimeInterval half = QDMotionSpinner / 2.0;
+    return half - fmod(QDSpinPhase(startedAt, stoppedAt), half);
+}
+
+/// How long a stopped spin takes to slow evenly to rest upright: twice the spin time to get
+/// there. 0 when it stopped just past upright, where snapping back is invisible.
+static CFTimeInterval QDSpinSettleDuration(CFTimeInterval startedAt, CFTimeInterval stoppedAt) {
+    CFTimeInterval toUpright = QDSpinTimeToUpright(startedAt, stoppedAt);
+    return toUpright < QDMotionSpinner / 2.0 * 0.94 ? 2.0 * toUpright : 0.0;
+}
+
 typedef NS_ENUM(NSInteger, QDButtonStyle) {
     QDButtonStylePrimary,
     QDButtonStyleSecondary,
     QDButtonStyleGhost,
 };
 
+static NSString * const QDSpinAnimationKey = @"qdSpin";
+
 // Plain NSControl — NSButton custom drawing is unreliable inside layer-backed panels.
 @interface QDPillButton : NSControl
 @property(nonatomic, assign) QDButtonStyle qdStyle;
 @property(nonatomic, copy) NSString *title;
-@property(nonatomic, strong) NSImage *image;
 @property(nonatomic, strong) NSFont *titleFont;
 @property(nonatomic, strong) NSColor *restBg;
 @property(nonatomic, strong) NSColor *hoverBg;
 @property(nonatomic, strong) NSColor *pressedBg;
 @property(nonatomic, strong) NSColor *fgColor;
+/// Title or glyph color under the pointer and while pressed. Without one, hover keeps fgColor
+/// and a press dims it.
+@property(nonatomic, strong) NSColor *hoverFgColor;
 @property(nonatomic, strong) NSColor *borderColor;
+@property(nonatomic, assign) CGFloat cornerRadius;
+/// How long hover and press colors take to change.
+@property(nonatomic, assign) CFTimeInterval stateDuration;
 @property(nonatomic, assign) BOOL hovering;
 @property(nonatomic, assign) BOOL pressed;
 @property(nonatomic, copy) NSString *providerIdentifier;
@@ -511,10 +651,27 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
                         palette:(QDPalette)palette
                          target:(id)target
                          action:(SEL)action;
-+ (instancetype)iconButtonWithSystemSymbol:(NSString *)symbolName
+/// A quiet square button with the main window's refresh glyph.
++ (instancetype)refreshButtonWithGlyphSize:(CGFloat)glyphSize
                                    palette:(QDPalette)palette
                                     target:(id)target
                                     action:(SEL)action;
+- (void)applyStateAnimated:(BOOL)animated;
+/// Spins the glyph clockwise, at the angle reached by a spin that began at `startedAt`.
+- (void)spinSince:(CFTimeInterval)startedAt;
+/// Slows a spin that ran from `startedAt` to `stoppedAt` to rest at its next upright pose.
+/// Returns the seconds of motion left, or 0 when there is none.
+- (CFTimeInterval)settleSpinStartedAt:(CFTimeInterval)startedAt stoppedAt:(CFTimeInterval)stoppedAt;
+@end
+
+@interface QDPillButton ()
+@property(nonatomic, strong) CAShapeLayer *glyphLayer;
+@property(nonatomic, assign) CGFloat glyphSize;
+@property(nonatomic, assign) BOOL glyphFlipped;
+@property(nonatomic, assign) BOOL spinning;
+@property(nonatomic, assign) CFTimeInterval spinStartedAt;
+/// When the refresh behind a settling glyph ended; 0 unless the glyph is settling.
+@property(nonatomic, assign) CFTimeInterval spinStoppedAt;
 @end
 
 @implementation QDPillButton
@@ -525,6 +682,8 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
         self.layer.backgroundColor = [NSColor clearColor].CGColor;
         self.layer.opaque = NO;
         self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawOnSetNeedsDisplay;
+        _cornerRadius = QDRadiusSm;
+        _stateDuration = QDMotionInteractive;
     }
     return self;
 }
@@ -555,15 +714,15 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
             break;
         case QDButtonStyleSecondary:
             button.restBg = [NSColor clearColor];
-            button.hoverBg = palette.surfaceHover;
-            button.pressedBg = palette.surfaceMuted;
+            button.hoverBg = [palette.textPrimary colorWithAlphaComponent:QDHoverInkAlpha];
+            button.pressedBg = [palette.textPrimary colorWithAlphaComponent:QDPressedInkAlpha];
             button.fgColor = palette.textSecondary;
             button.borderColor = nil;
             break;
         case QDButtonStyleGhost:
             button.restBg = [NSColor clearColor];
-            button.hoverBg = palette.surfaceHover;
-            button.pressedBg = palette.surfaceMuted;
+            button.hoverBg = [palette.textPrimary colorWithAlphaComponent:QDHoverInkAlpha];
+            button.pressedBg = [palette.textPrimary colorWithAlphaComponent:QDPressedInkAlpha];
             button.fgColor = palette.textTertiary;
             button.borderColor = nil;
             break;
@@ -571,7 +730,7 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
     return button;
 }
 
-+ (instancetype)iconButtonWithSystemSymbol:(NSString *)symbolName
++ (instancetype)refreshButtonWithGlyphSize:(CGFloat)glyphSize
                                    palette:(QDPalette)palette
                                     target:(id)target
                                     action:(SEL)action {
@@ -579,29 +738,175 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
     button.target = target;
     button.action = action;
     button.qdStyle = QDButtonStyleGhost;
-    button.restBg = [NSColor clearColor];
-    button.hoverBg = [NSColor clearColor];
-    button.pressedBg = [NSColor clearColor];
-    button.fgColor = palette.textSecondary;
-    button.borderColor = nil;
     button.title = @"";
+    button.restBg = [NSColor clearColor];
+    button.hoverBg = [palette.textPrimary colorWithAlphaComponent:QDHoverInkAlpha];
+    button.pressedBg = [palette.textPrimary colorWithAlphaComponent:QDPressedInkAlpha];
+    button.fgColor = palette.textSecondary;
+    button.hoverFgColor = palette.textPrimary;
+    button.borderColor = nil;
+    button.stateDuration = QDMotionFast;
 
-    if (@available(macOS 11.0, *)) {
-        NSImage *image = [NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:nil];
-        if (image) {
-            NSImageSymbolConfiguration *config =
-                [NSImageSymbolConfiguration configurationWithPointSize:12.0 weight:NSFontWeightMedium];
-            image = [image imageWithSymbolConfiguration:config];
-            image.template = YES;
-            button.image = image;
-        }
-    }
+    CAShapeLayer *glyph = [CAShapeLayer layer];
+    glyph.fillColor = NULL;
+    glyph.lineWidth = 2.0 * glyphSize / 24.0;  // Lucide strokes 2 units of its 24-unit grid.
+    glyph.lineCap = kCALineCapRound;
+    glyph.lineJoin = kCALineJoinRound;
+    glyph.bounds = CGRectMake(0.0, 0.0, glyphSize, glyphSize);
+    // Only the explicit fades and turns below may move or recolor the glyph.
+    glyph.actions = @{
+        @"bounds": [NSNull null],
+        @"position": [NSNull null],
+        @"path": [NSNull null],
+        @"strokeColor": [NSNull null],
+        @"contentsScale": [NSNull null],
+        @"transform": [NSNull null],
+    };
+    [button.layer addSublayer:glyph];
+    button.glyphLayer = glyph;
+    button.glyphSize = glyphSize;
+    [button layoutGlyph];
+    [button applyStateAnimated:NO];
     return button;
 }
 
 - (void)setEnabled:(BOOL)enabled {
     [super setEnabled:enabled];
-    [self setNeedsDisplay:YES];
+    [self applyStateAnimated:NO];
+}
+
+- (NSColor *)currentBackground {
+    NSColor *rest = self.restBg ?: [NSColor clearColor];
+    if (!self.enabled) return QDFaded(rest, 0.5);
+    if (self.pressed) return self.pressedBg ?: rest;
+    if (self.hovering) return self.hoverBg ?: rest;
+    return rest;
+}
+
+- (NSColor *)currentForeground {
+    NSColor *fg = self.fgColor ?: [NSColor labelColor];
+    // A spinning refresh is working, not unavailable, so it keeps its full color.
+    if (self.spinning) return fg;
+    if (!self.enabled) return QDFaded(fg, 0.55);
+    if (self.pressed) return self.hoverFgColor ?: QDFaded(fg, 0.7);
+    if (self.hovering) return self.hoverFgColor ?: fg;
+    return fg;
+}
+
+- (void)applyStateAnimated:(BOOL)animated {
+    CFTimeInterval duration = animated && self.window ? self.stateDuration : 0.0;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.cornerRadius = self.cornerRadius;
+    self.layer.borderWidth = self.borderColor ? 1.0 : 0.0;
+    self.layer.borderColor = self.borderColor.CGColor;
+    [CATransaction commit];
+    QDSetLayerColor(self.layer, @"backgroundColor", [self currentBackground], duration);
+    if (self.glyphLayer) {
+        QDSetLayerColor(self.glyphLayer, @"strokeColor", [self currentForeground], duration);
+    }
+    if (self.title.length > 0) {
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)setFrameSize:(NSSize)newSize {
+    [super setFrameSize:newSize];
+    [self layoutGlyph];
+}
+
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    if (!self.window) return;
+    // Rebuilds put a new button under a resting pointer; show it hovered before the pointer moves.
+    NSPoint local = [self convertPoint:[self.window mouseLocationOutsideOfEventStream] fromView:nil];
+    self.hovering = NSPointInRect(local, self.bounds);
+    [self layoutGlyph];
+    [self applyStateAnimated:NO];
+}
+
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    [self layoutGlyph];
+}
+
+- (void)viewWillDraw {
+    [super viewWillDraw];
+    [self layoutGlyph];
+}
+
+- (void)layoutGlyph {
+    CAShapeLayer *glyph = self.glyphLayer;
+    if (!glyph) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    glyph.position = CGPointMake(NSMidX(self.bounds), NSMidY(self.bounds));
+    glyph.contentsScale = self.window.backingScaleFactor ?: (NSScreen.mainScreen.backingScaleFactor ?: 2.0);
+    // AppKit flips a view's layer where its flippedness differs from its superview's, so whether
+    // y runs down here depends on where the button sits. Draw and turn the arrows to match.
+    BOOL flipped = glyph.contentsAreFlipped;
+    if (!glyph.path || flipped != self.glyphFlipped) {
+        self.glyphFlipped = flipped;
+        CGPathRef path = QDCreateRefreshGlyphPath(self.glyphSize, flipped);
+        glyph.path = path;
+        CGPathRelease(path);
+        [self installSpinAnimation];
+    }
+    [CATransaction commit];
+}
+
+- (void)spinSince:(CFTimeInterval)startedAt {
+    self.spinning = YES;
+    self.spinStartedAt = startedAt;
+    self.spinStoppedAt = 0.0;
+    [self installSpinAnimation];
+    [self applyStateAnimated:NO];
+}
+
+- (CFTimeInterval)settleSpinStartedAt:(CFTimeInterval)startedAt stoppedAt:(CFTimeInterval)stoppedAt {
+    self.spinning = NO;
+    self.spinStartedAt = startedAt;
+    self.spinStoppedAt = stoppedAt;
+    CFTimeInterval left = stoppedAt + QDSpinSettleDuration(startedAt, stoppedAt) - CACurrentMediaTime();
+    if (left <= 0.0) {
+        self.spinStoppedAt = 0.0;
+        left = 0.0;
+    }
+    [self installSpinAnimation];
+    [self applyStateAnimated:NO];
+    return left;
+}
+
+- (void)installSpinAnimation {
+    CAShapeLayer *glyph = self.glyphLayer;
+    if (!glyph) return;
+    [glyph removeAnimationForKey:QDSpinAnimationKey];
+    if (!self.spinning && self.spinStoppedAt <= 0.0) return;
+
+    CFTimeInterval now = CACurrentMediaTime();
+    CFTimeInterval localNow = [glyph convertTime:now fromLayer:nil];
+    // A positive turn runs clockwise only where y grows downward.
+    CGFloat turn = (self.glyphFlipped ? 2.0 : -2.0) * M_PI;
+    CABasicAnimation *rotation = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    if (self.spinning) {
+        rotation.fromValue = @0.0;
+        rotation.toValue = @(turn);
+        rotation.duration = QDMotionSpinner;
+        rotation.repeatCount = HUGE_VALF;
+        rotation.removedOnCompletion = NO;
+        // Begun in the past, so a rebuilt panel continues the turn instead of restarting it.
+        rotation.beginTime = localNow - MAX(0.0, now - self.spinStartedAt);
+    } else {
+        CFTimeInterval phase = QDSpinPhase(self.spinStartedAt, self.spinStoppedAt);
+        CFTimeInterval toUpright = QDSpinTimeToUpright(self.spinStartedAt, self.spinStoppedAt);
+        rotation.fromValue = @(turn * phase / QDMotionSpinner);
+        rotation.toValue = @(turn * (phase + toUpright) / QDMotionSpinner);
+        rotation.duration = QDSpinSettleDuration(self.spinStartedAt, self.spinStoppedAt);
+        // An even slowdown over twice the spin's time starts at the spin's speed, so there is no jolt.
+        rotation.timingFunction = QDDecelerateEasing();
+        rotation.beginTime = localNow - MAX(0.0, now - self.spinStoppedAt);
+    }
+    [glyph addAnimation:rotation forKey:QDSpinAnimationKey];
 }
 
 - (void)updateTrackingAreas {
@@ -618,19 +923,19 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
 
 - (void)mouseEntered:(NSEvent *)event {
     self.hovering = YES;
-    [self setNeedsDisplay:YES];
+    [self applyStateAnimated:YES];
 }
 
 - (void)mouseExited:(NSEvent *)event {
     self.hovering = NO;
     self.pressed = NO;
-    [self setNeedsDisplay:YES];
+    [self applyStateAnimated:YES];
 }
 
 - (void)mouseDown:(NSEvent *)event {
     if (!self.enabled) return;
     self.pressed = YES;
-    [self setNeedsDisplay:YES];
+    [self applyStateAnimated:YES];
 }
 
 - (void)mouseDragged:(NSEvent *)event {
@@ -639,7 +944,7 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
     BOOL inside = NSPointInRect(loc, self.bounds);
     if (self.pressed != inside) {
         self.pressed = inside;
-        [self setNeedsDisplay:YES];
+        [self applyStateAnimated:YES];
     }
 }
 
@@ -647,7 +952,7 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
     if (!self.enabled) return;
     BOOL wasPressed = self.pressed;
     self.pressed = NO;
-    [self setNeedsDisplay:YES];
+    [self applyStateAnimated:YES];
     NSPoint loc = [self convertPoint:event.locationInWindow fromView:nil];
     if (wasPressed && NSPointInRect(loc, self.bounds) && self.target && self.action) {
 #pragma clang diagnostic push
@@ -657,74 +962,19 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
     }
 }
 
+// The fill is the layer's background, so state changes can fade; only the title is drawn here.
 - (void)drawRect:(NSRect)dirtyRect {
-    NSColor *bg = self.restBg ?: [NSColor clearColor];
-    if (!self.enabled) {
-        bg = [bg colorWithAlphaComponent:0.5];
-    } else if (self.pressed) {
-        bg = self.pressedBg ?: bg;
-    } else if (self.hovering) {
-        bg = self.hoverBg ?: bg;
-    }
-
-    if (bg.alphaComponent > 0.01) {
-        CGFloat radius = MIN(self.bounds.size.height, self.bounds.size.width) / 2.0;
-        NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0.5, 0.5)
-                                                             xRadius:radius
-                                                             yRadius:radius];
-        [bg setFill];
-        [path fill];
-        if (self.borderColor) {
-            [self.borderColor setStroke];
-            path.lineWidth = 1.0;
-            [path stroke];
-        }
-    }
-
-    NSColor *fg = self.enabled ? self.fgColor : [self.fgColor colorWithAlphaComponent:0.55];
-    if (self.enabled && self.pressed) {
-        fg = [fg colorWithAlphaComponent:0.7];
-    } else if (self.enabled && self.hovering) {
-        fg = self.fgColor;
-    }
-    if (self.image) {
-        NSImage *source = self.image;
-        NSSize size = source.size;
-        NSRect imageRect = NSMakeRect(NSMidX(self.bounds) - size.width / 2.0,
-                                      NSMidY(self.bounds) - size.height / 2.0,
-                                      size.width,
-                                      size.height);
-        NSImage *tinted = [NSImage imageWithSize:size
-                                         flipped:YES
-                                  drawingHandler:^BOOL(NSRect dst) {
-            [source drawInRect:dst
-                      fromRect:NSZeroRect
-                     operation:NSCompositingOperationSourceOver
-                      fraction:1.0
-                respectFlipped:YES
-                         hints:nil];
-            [fg set];
-            NSRectFillUsingOperation(dst, NSCompositingOperationSourceIn);
-            return YES;
-        }];
-        [tinted drawInRect:imageRect
-                  fromRect:NSZeroRect
-                 operation:NSCompositingOperationSourceOver
-                  fraction:1.0
-            respectFlipped:YES
-                     hints:nil];
-    } else if (self.title.length > 0) {
-        NSFont *font = self.titleFont ?: [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
-        NSDictionary *attrs = @{
-            NSFontAttributeName: font,
-            NSForegroundColorAttributeName: fg,
-        };
-        NSAttributedString *attr = [[NSAttributedString alloc] initWithString:self.title attributes:attrs];
-        NSSize textSize = [attr size];
-        NSPoint textOrigin = NSMakePoint(NSMidX(self.bounds) - textSize.width / 2.0,
-                                         NSMidY(self.bounds) - textSize.height / 2.0);
-        [attr drawAtPoint:textOrigin];
-    }
+    if (self.title.length == 0) return;
+    NSFont *font = self.titleFont ?: [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
+    NSDictionary *attrs = @{
+        NSFontAttributeName: font,
+        NSForegroundColorAttributeName: [self currentForeground],
+    };
+    NSAttributedString *attr = [[NSAttributedString alloc] initWithString:self.title attributes:attrs];
+    NSSize textSize = [attr size];
+    NSPoint textOrigin = NSMakePoint(NSMidX(self.bounds) - textSize.width / 2.0,
+                                     NSMidY(self.bounds) - textSize.height / 2.0);
+    [attr drawAtPoint:textOrigin];
 }
 @end
 
@@ -733,10 +983,13 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
 @property(nonatomic, assign) BOOL accountBusy;
 @property(nonatomic, assign) BOOL refreshable;
 @property(nonatomic, assign) BOOL hovering;
+/// Keeps the refresh button up while its glyph settles after a refresh.
+@property(nonatomic, assign) BOOL refreshHeld;
 /// Opens or closes a folded account. Clicks on its labels reach here through the responder
 /// chain; the refresh button keeps its own.
 @property(nonatomic, copy) void (^onToggle)(void);
 - (void)syncRefreshVisibility;
+- (void)holdRefreshFor:(CFTimeInterval)seconds;
 @end
 
 @implementation QDAccountCardView
@@ -793,9 +1046,22 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
 }
 
 - (void)syncRefreshVisibility {
-    BOOL show = self.refreshable && (self.hovering || self.accountBusy);
+    BOOL show = self.refreshable && (self.hovering || self.accountBusy || self.refreshHeld);
     self.refreshButton.hidden = !show;
     self.refreshButton.enabled = self.refreshable && !self.accountBusy;
+}
+
+- (void)holdRefreshFor:(CFTimeInterval)seconds {
+    if (seconds <= 0.0) return;
+    self.refreshHeld = YES;
+    [self syncRefreshVisibility];
+    __weak QDAccountCardView *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        QDAccountCardView *card = weakSelf;
+        card.refreshHeld = NO;
+        [card syncRefreshVisibility];
+    });
 }
 @end
 
@@ -851,6 +1117,16 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
 
 #pragma mark - Controller
 
+/// A refresh glyph that is spinning, or settling after its refresh ended.
+@interface QDSpinSession : NSObject
+@property(nonatomic, assign) CFTimeInterval startedAt;
+/// 0 while the refresh is still running.
+@property(nonatomic, assign) CFTimeInterval stoppedAt;
+@end
+
+@implementation QDSpinSession
+@end
+
 @interface QDStatusBarController : NSObject
 @property(nonatomic, strong) NSStatusItem *statusItem;
 @property(nonatomic, strong) NSPanel *panel;
@@ -874,6 +1150,11 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
 @property(nonatomic, strong) NSMutableSet<NSString *> *expandedAccounts;
 @property(nonatomic, weak) NSScrollView *accountsScroll;
 @property(nonatomic, weak) NSScrollView *providerScroll;
+/// Refresh glyphs in motion on the open panel, by account id or QDHeaderRefreshKey, so a rebuild
+/// continues each turn instead of restarting it.
+@property(nonatomic, strong) NSMutableDictionary<NSString *, QDSpinSession *> *spinSessions;
+/// The sessions the rebuild in progress keeps.
+@property(nonatomic, strong) NSMutableDictionary<NSString *, QDSpinSession *> *builtSpinSessions;
 @end
 
 @implementation QDStatusBarController
@@ -895,6 +1176,7 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
     _onRefreshAccount = refreshAccount;
     _state = @{};
     _expandedAccounts = [NSMutableSet set];
+    _spinSessions = [NSMutableDictionary dictionary];
     _panelSize = NSMakeSize(QDPanelWidth, 200.0);
 
     _statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
@@ -1102,7 +1384,8 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
     self.providerSelectionGeneration += 1;
     NSUInteger generation = self.providerSelectionGeneration;
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = 0.18;
+        context.duration = QDMotionNormal;
+        context.timingFunction = QDStandardEasing();
         self.providerIndicator.animator.frame = sender.frame;
     } completionHandler:^{
         if (generation != self.providerSelectionGeneration || !self.onSelectProvider) return;
@@ -1135,6 +1418,8 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
 - (void)closePanel:(id)sender {
     [self.panel orderOut:sender];
     [self stopDismissMonitoring];
+    // A reopened panel starts its spinners upright.
+    [self.spinSessions removeAllObjects];
 }
 
 - (void)startDismissMonitoring {
@@ -1393,7 +1678,8 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
         button.hoverBg = NSColor.clearColor;
         // Must stay translucent: buttons draw on top of the selection indicator,
         // so an opaque fill would hide the selected segment while pressed.
-        button.pressedBg = [palette.textPrimary colorWithAlphaComponent:0.09];
+        button.pressedBg = [palette.textPrimary colorWithAlphaComponent:QDPressedInkAlpha];
+        button.cornerRadius = segmentRadius;
         button.fgColor = active ? palette.textPrimary : palette.textSecondary;
         button.frame = frames[index].rectValue;
         button.toolTip = label;
@@ -1599,23 +1885,13 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
     }
 
     if (refreshable) {
-        QDPillButton *refresh = [QDPillButton iconButtonWithSystemSymbol:@"arrow.clockwise"
-                                                                 palette:palette
-                                                                  target:self
-                                                                  action:@selector(accountRefreshClicked:)];
-        refresh.accountIdentifier = [self stringIn:account key:@"id" fallback:@""];
-        refresh.frame = NSMakeRect(
-            width - QDAccountRefreshSize,
-            y - 1.0,
-            QDAccountRefreshSize,
-            QDAccountRefreshSize);
-        refresh.toolTip = @"Refresh this account";
-        refresh.enabled = !busy;
-        [card addSubview:refresh];
-        card.refreshButton = refresh;
-        card.refreshable = YES;
-        card.accountBusy = busy;
-        [card syncRefreshVisibility];
+        [self addRefreshToCard:card
+                       account:account
+                         frame:NSMakeRect(width - QDAccountRefreshSize,
+                                          y - 1.0,
+                                          QDAccountRefreshSize,
+                                          QDAccountRefreshSize)
+                       palette:palette];
     }
 
     y += QDAvatarSize + 12.0;
@@ -1673,6 +1949,53 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
     return card;
 }
 
+/// The account's refresh in its header's trailing slot. It shows on hover, while the account
+/// refreshes, and while its glyph settles.
+- (void)addRefreshToCard:(QDAccountCardView *)card
+                 account:(NSDictionary *)account
+                   frame:(NSRect)frame
+                 palette:(QDPalette)palette {
+    BOOL busy = [self boolIn:account key:@"busy"];
+    NSString *identifier = [self stringIn:account key:@"id" fallback:@""];
+    QDPillButton *refresh = [QDPillButton refreshButtonWithGlyphSize:QDAccountRefreshGlyphSize
+                                                             palette:palette
+                                                              target:self
+                                                              action:@selector(accountRefreshClicked:)];
+    refresh.cornerRadius = QDRadiusXs;
+    refresh.accountIdentifier = identifier;
+    refresh.frame = frame;
+    refresh.toolTip = @"Refresh this account";
+    refresh.enabled = !busy;
+    [card addSubview:refresh];
+    card.refreshButton = refresh;
+    card.refreshable = YES;
+    card.accountBusy = busy;
+    [card holdRefreshFor:[self trackSpinOfRefresh:refresh key:identifier busy:busy]];
+    [card syncRefreshVisibility];
+}
+
+/// Starts, continues, or settles a refresh glyph's spin across rebuilds. Returns how long the glyph
+/// keeps settling after its refresh ended, or 0.
+- (CFTimeInterval)trackSpinOfRefresh:(QDPillButton *)refresh key:(NSString *)key busy:(BOOL)busy {
+    CFTimeInterval now = CACurrentMediaTime();
+    QDSpinSession *session = key.length > 0 ? self.spinSessions[key] : nil;
+    if (busy) {
+        if (!session) {
+            session = [[QDSpinSession alloc] init];
+            session.startedAt = now;
+        }
+        session.stoppedAt = 0.0;
+        if (key.length > 0) self.builtSpinSessions[key] = session;
+        [refresh spinSince:session.startedAt];
+        return 0.0;
+    }
+    if (!session) return 0.0;
+    if (session.stoppedAt <= 0.0) session.stoppedAt = now;
+    CFTimeInterval left = [refresh settleSpinStartedAt:session.startedAt stoppedAt:session.stoppedAt];
+    if (left > 0.0) self.builtSpinSessions[key] = session;
+    return left;
+}
+
 - (BOOL)isAccountFolded:(NSDictionary *)account {
     if ([self integerIn:account key:@"foldedHiddenCount" fallback:0] <= 0) return NO;
     return ![self.expandedAccounts containsObject:[self stringIn:account key:@"id" fallback:@""]];
@@ -1696,7 +2019,6 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
     NSString *identifier = [self stringIn:account key:@"id" fallback:@""];
     NSInteger hiddenCount = [self integerIn:account key:@"foldedHiddenCount" fallback:0];
     BOOL folded = [self isAccountFolded:account];
-    BOOL busy = [self boolIn:account key:@"busy"];
     BOOL refreshable = [self boolIn:account key:@"refreshable"];
     CGFloat y = QDDensePadY;
 
@@ -1704,23 +2026,13 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
     // provider, plan, and email share the rest, and the email gives way first.
     CGFloat right = width - QDAccountRefreshSize - QDAccountRefreshGap;
     if (refreshable) {
-        QDPillButton *refresh = [QDPillButton iconButtonWithSystemSymbol:@"arrow.clockwise"
-                                                                 palette:palette
-                                                                  target:self
-                                                                  action:@selector(accountRefreshClicked:)];
-        refresh.accountIdentifier = identifier;
-        refresh.frame = NSMakeRect(
-            width - QDAccountRefreshSize,
-            y + (QDDenseHeaderHeight - QDAccountRefreshSize) / 2.0,
-            QDAccountRefreshSize,
-            QDAccountRefreshSize);
-        refresh.toolTip = @"Refresh this account";
-        refresh.enabled = !busy;
-        [card addSubview:refresh];
-        card.refreshButton = refresh;
-        card.refreshable = YES;
-        card.accountBusy = busy;
-        [card syncRefreshVisibility];
+        [self addRefreshToCard:card
+                       account:account
+                         frame:NSMakeRect(width - QDAccountRefreshSize,
+                                          y + (QDDenseHeaderHeight - QDAccountRefreshSize) / 2.0,
+                                          QDAccountRefreshSize,
+                                          QDAccountRefreshSize)
+                       palette:palette];
     }
     if (hiddenCount > 0 || reserveFold) {
         right -= QDFoldIndicatorWidth;
@@ -2042,7 +2354,9 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
     [root addSubview:headerBg];
 #endif
 
-    QDPillButton *refresh = [QDPillButton iconButtonWithSystemSymbol:@"arrow.clockwise"
+    self.builtSpinSessions = [NSMutableDictionary dictionary];
+    BOOL refreshBusy = [self boolForKey:@"refreshBusy"];
+    QDPillButton *refresh = [QDPillButton refreshButtonWithGlyphSize:QDHeaderRefreshGlyphSize
                                                              palette:palette
                                                               target:self
                                                               action:@selector(refreshClicked:)];
@@ -2051,8 +2365,9 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
         QDOuterPad,
         headerButtonSize,
         headerButtonSize);
-    refresh.enabled = [self boolForKey:@"refreshEnabled"];
+    refresh.enabled = [self boolForKey:@"refreshEnabled"] && !refreshBusy;
     refresh.toolTip = @"Refresh";
+    [self trackSpinOfRefresh:refresh key:QDHeaderRefreshKey busy:refreshBusy];
 
     if (showsProviderSwitcher) {
         CGFloat switcherWidth = contentWidth - headerButtonSize - headerGap;
@@ -2234,6 +2549,8 @@ typedef NS_ENUM(NSInteger, QDButtonStyle) {
         : [NSAppearance appearanceNamed:NSAppearanceNameAqua];
 
     self.panelSize = size;
+    self.spinSessions = self.builtSpinSessions;
+    self.builtSpinSessions = nil;
     self.panel.contentView = root;
     [self configurePanelAppearance:darkTheme];
 
