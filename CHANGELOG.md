@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.24 (36) — 2026-12-13
+
+Bugfix
+
 ## 1.0.23 (35) — 2026-12-12
 
 Signing in to Codex again now keeps your existing row and manual sort position when QuotaDog verifies the same user and workspace. If you already have duplicate rows, use **Sign in again** on the one you want to update. Other rows stay intact.
