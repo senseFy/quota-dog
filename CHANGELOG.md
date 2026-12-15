@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.26 (38) — 2026-12-15
+
+Switching apps on your iPhone or Android phone no longer makes your Mac appear offline. QuotaDog keeps an active connection for up to five seconds in the background. After a longer break, your last readings stay visible while the phone reconnects. Reconnecting does not trigger extra requests to your quota providers.
+
 ## 1.0.25 (37) — 2026-12-13
 
 Droid accounts refresh again, whether imported from the droid CLI or signed in with Factory. Imported droid CLI logins now follow the CLI's sign-in, so QuotaDog no longer signs the CLI out. If the CLI's sign-in has expired, run `droid` once, then refresh.
