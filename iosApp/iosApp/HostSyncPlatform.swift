@@ -170,18 +170,32 @@ private enum HostSyncKeychain {
     private var listener: IosSyncNetworkListener?
     private var monitor: NWPathMonitor?
     private var lastAvailable: Bool?
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     func start(_ listener: IosSyncNetworkListener) {
         guard self.listener !== listener else { return }
         stop()
         self.listener = listener
         let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(foreground(_:)), name: UIApplication.willEnterForegroundNotification, object: nil)
         center.addObserver(self, selector: #selector(foreground(_:)), name: UIApplication.didBecomeActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(background(_:)), name: UIApplication.didEnterBackgroundNotification, object: nil)
-        if UIApplication.shared.applicationState == .background { background() } else { foreground() }
+        center.addObserver(self, selector: #selector(pause), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        center.addObserver(self, selector: #selector(unlocked), name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        if UIApplication.shared.applicationState != .background { foreground() }
+    }
+
+    @objc private func unlocked() {
+        if UIApplication.shared.applicationState != .background { foreground() }
     }
 
     @objc private func foreground(_ notification: Notification? = nil) {
+        guard UIApplication.shared.isProtectedDataAvailable else { pause(); return }
+        if backgroundTask != .invalid {
+            // Cancel the shared timer even when the path never changed.
+            if lastAvailable == true { listener?.networkChanged(handle: 1) }
+            endBackgroundTask()
+        }
         guard monitor == nil, listener != nil else { return }
         let monitor = NWPathMonitor()
         self.monitor = monitor
@@ -194,23 +208,53 @@ private enum HostSyncKeychain {
         monitor.start(queue: .main)
     }
 
-    @objc private func background(_ notification: Notification? = nil) {
-        monitor?.cancel()
-        monitor = nil
-        report(available: false)
+    @objc private func background(_ notification: Notification) {
+        guard backgroundTask == .invalid else { return }
+        guard lastAvailable == true, UIApplication.shared.isProtectedDataAvailable,
+              listener?.holdInBackground(onTimeout: { [weak self] in self?.pause() }) == true else {
+            pause()
+            return
+        }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Host sync") { [weak self] in
+            self?.pause()
+            self?.endBackgroundTask()
+        }
+        if backgroundTask == .invalid { pause() }
     }
 
     private func report(available: Bool) {
+        if !UIApplication.shared.isProtectedDataAvailable || (!available && backgroundTask != .invalid) {
+            pause()
+            return
+        }
         guard lastAvailable != available else { return }
         lastAvailable = available
         listener?.networkChanged(handle: available ? 1 : 0)
     }
 
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+    }
+
+    @objc private func pause() {
+        guard let monitor else { return }
+        monitor.cancel()
+        self.monitor = nil
+        lastAvailable = nil
+        // Keep the app runnable until the socket closes, unless iOS expires the task first.
+        let task = backgroundTask
+        listener?.pause { [weak self] in
+            guard self?.backgroundTask == task else { return }
+            self?.endBackgroundTask()
+        }
+    }
+
     func stop() {
         NotificationCenter.default.removeObserver(self)
-        monitor?.cancel()
-        monitor = nil
+        pause()
+        endBackgroundTask()
         listener = nil
-        lastAvailable = nil
     }
 }

@@ -30,6 +30,7 @@ class MainActivity : ComponentActivity() {
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private var watcher: ConnectivityManager.NetworkCallback? = null
     private var network: Network? = null
+    private var started = false
     private val scan = registerForActivityResult(ScanContract()) { it.contents?.let(::accept) }
     private val open = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { accept(runCatching { decodeQr(it) }.getOrDefault("")) }
@@ -72,24 +73,48 @@ class MainActivity : ComponentActivity() {
         val image = RGBLuminanceSource(bitmap.width, bitmap.height, pixels); bitmap.recycle()
         return QRCodeReader().decode(BinaryBitmap(HybridBinarizer(image))).text
     }
-    private fun accept(qr: String) { if (network != null) phone?.pair(qr) else pendingQr = qr }
+    private fun accept(qr: String) { if (started && network != null) phone?.pair(qr) else pendingQr = qr }
+
     private fun useNetwork(next: Network?) {
+        if (!started) {
+            // A handover must not open a fresh connection while the activity is hidden.
+            if (next != network) stopWatching()
+            return
+        }
         network = next; phone?.useNetwork(next?.networkHandle)
         if (next != null) { pendingQr?.let(::accept); pendingQr = null }
     }
-    override fun onResume() {
-        super.onResume()
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(n: Network) = runOnUiThread { if (watcher === this) useNetwork(n) }
-            override fun onLost(n: Network) = runOnUiThread { if (watcher === this && network == n) useNetwork(null) }
+
+    override fun onStart() {
+        super.onStart()
+        started = true
+        if (watcher == null) {
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(n: Network) = runOnUiThread { if (watcher === this) useNetwork(n) }
+                override fun onLost(n: Network) = runOnUiThread { if (watcher === this && network == n) useNetwork(null) }
+            }
+            watcher = callback
+            connectivity.registerDefaultNetworkCallback(callback)
         }
-        watcher = callback
-        connectivity.registerDefaultNetworkCallback(callback)
         useNetwork(connectivity.activeNetwork)
     }
-    override fun onPause() {
-        watcher?.let(connectivity::unregisterNetworkCallback); watcher = null
-        useNetwork(null); super.onPause()
+
+    override fun onStop() {
+        started = false
+        if (network == null || phone?.holdInBackground(::stopWatching) != true) stopWatching()
+        super.onStop()
     }
-    override fun onDestroy() { phone?.close(); super.onDestroy() }
+
+    private fun stopWatching() {
+        watcher?.let(connectivity::unregisterNetworkCallback)
+        watcher = null
+        network = null
+        phone?.pause()
+    }
+
+    override fun onDestroy() {
+        stopWatching()
+        phone?.close()
+        super.onDestroy()
+    }
 }

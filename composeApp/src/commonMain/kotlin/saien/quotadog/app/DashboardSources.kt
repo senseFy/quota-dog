@@ -28,7 +28,10 @@ class DashboardPeer(
     val refresh: (String) -> Unit,
     val clockConflict: Boolean = false,
     val unconfirmedRefs: Set<String> = emptySet(),
-)
+    val connecting: Boolean = false,
+) {
+    val offline get() = !online && !connecting
+}
 
 internal sealed interface DashboardKey {
     data class Local(val key: AccountKey) : DashboardKey
@@ -57,6 +60,7 @@ internal data class RemoteSource(
     val uncertainOnly get() = trustedReading == null && reading != null
     val busy get() = card.ref in peer.busyRefs
     val refreshable get() = peer.online && card.access == Access.Refresh
+    val awaitingRefreshGrant get() = peer.connecting && card.access == Access.Refresh
 
     fun refresh() { if (refreshable && !busy) peer.refresh(card.ref) }
 }
@@ -131,6 +135,7 @@ internal sealed interface DashboardAccount {
 /** Select exactly one target per row, independently of the source of the value on its face. */
 internal sealed interface DashboardRefresh {
     val label: String
+    val enabled get() = this !is There || source.refreshable
     data class Here(val account: AccountUiState) : DashboardRefresh { override val label = "Refresh on this device" }
     data class There(val source: RemoteSource) : DashboardRefresh { override val label get() = source.peer.refreshLabel }
 
@@ -148,11 +153,12 @@ internal val DashboardAccount.busy get() = when (this) {
 internal fun DashboardAccount.refreshTarget(
     collectors: List<ProviderId> = availableProviders(), retryStandalone: Boolean = false,
 ): DashboardRefresh? = when (this) {
-    is DashboardAccount.Remote -> source.takeIf { it.refreshable }?.let(DashboardRefresh::There)
+    is DashboardAccount.Remote -> source.takeIf { it.refreshable || it.awaitingRefreshGrant }?.let(DashboardRefresh::There)
     is DashboardAccount.Local -> when {
         !account.added || account.authState == AuthState.RateLimited -> null
         provider !in collectors || account.authState in listOf(AuthState.NotConfigured, AuthState.Unauthorized, AuthState.RequiresRelogin) ->
-            copies.firstOrNull { it.refreshable && it.card.status == SourceStatus.Ready }?.let(DashboardRefresh::There)
+            (copies.firstOrNull { it.refreshable && it.card.status == SourceStatus.Ready }
+                ?: copies.firstOrNull { it.awaitingRefreshGrant && it.card.status == SourceStatus.Ready })?.let(DashboardRefresh::There)
         // Local tokens can be renewed, and a failed local request can be retried. Neither is a
         // reason to issue another provider request from a peer.
         account.authState == AuthState.LoggedIn || account.authState == AuthState.TokenExpired ||
@@ -163,7 +169,7 @@ internal fun DashboardAccount.refreshTarget(
 }
 
 internal fun List<DashboardAccount>.refreshAllTargets(retryStandalone: Boolean = false): List<DashboardRefresh> =
-    mapNotNull { if (it.busy) null else it.refreshTarget(retryStandalone = retryStandalone) }
+    mapNotNull { if (it.busy) null else it.refreshTarget(retryStandalone = retryStandalone)?.takeIf { target -> target.enabled } }
 
 internal fun AccountUiState.attributableSnapshot(): ProviderUsageSnapshot? = snapshot?.takeIf {
     // A later sign-in or rate-limit error doesn't invalidate the last locally observed identity.

@@ -14,6 +14,8 @@ import platform.darwin.NSObject
 
 interface IosSyncNetworkListener {
     fun networkChanged(handle: Long)
+    fun holdInBackground(onTimeout: () -> Unit): Boolean
+    fun pause(onPaused: () -> Unit)
 }
 
 interface IosPhonePlatform {

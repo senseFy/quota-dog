@@ -9,6 +9,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -178,6 +180,47 @@ class SharedDashboardUiTest {
         compose.runOnIdle { privacy.value = EmailPrivacyMode.Masked }
         compose.onNodeWithText("wo...io").assertIsDisplayed()
         compose.onAllNodes(hasText("work@acme.io", substring = true), useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test fun phoneReconnectKeepsReadingsAndDisabledControlsUntilTheNewGrantArrives() {
+        val source = SharedSource("ab".repeat(16), ProviderId.CLAUDE_CODE, Access.Refresh, label = "Studio")
+        val reading = QuotaReading(source.provider, 1_000, listOf(QuotaWindow(QuotaWindowKind.ClaudeFiveHour, .42)))
+        val prefs = AppPreferences(PropertiesSettings(Properties())).apply { setUsageDisplayMode(UsageDisplayMode.Used) }
+        val requests = mutableListOf<String>()
+        val state = mutableStateOf(PhoneState(paired = true, note = PhoneNotice.Connecting))
+        compose.setContent {
+            val peer = DashboardPeer("mac", "Work Mac", "Refresh on computer", state.value.online,
+                listOf(SharedCard(source, reading)), emptySet(), { null }, requests::add, connecting = state.value.connecting)
+            Column(Modifier.width(390.dp)) {
+                App(preferences = prefs, manageBackgroundEffects = false, phoneDashboard = true, syncPeers = listOf(peer))
+            }
+        }
+        val all = compose.onNodeWithContentDescription("Refresh all")
+        val row = compose.onNodeWithContentDescription("Refresh on computer · Claude Code · Studio")
+        all.assertIsDisplayed().assertIsNotEnabled()
+        row.assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithText("42% used").assertIsDisplayed()
+        compose.onNodeWithText("Computer offline").assertDoesNotExist()
+        compose.onNodeWithText("Cached", substring = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Open Claude Code details · Studio").performClick()
+        compose.onNodeWithContentDescription("Refresh on computer").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("More actions").performClick()
+        compose.onNodeWithText("Source details").performClick()
+        compose.onNodeWithText("Connecting…").assertExists()
+        compose.onNodeWithContentDescription("Close details").performClick()
+
+        compose.runOnIdle { state.value = PhoneState(paired = true, online = true, note = PhoneNotice.Connected) }
+        row.assertIsEnabled().performClick()
+        all.assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(source.ref, source.ref), requests)
+            state.value = PhoneState(paired = true, note = PhoneNotice.Unavailable)
+        }
+        row.assertDoesNotExist()
+        all.assertDoesNotExist()
+        compose.onNodeWithText("Computer offline").assertIsDisplayed()
+        compose.onNodeWithText("Cached", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("42% used").assertIsDisplayed()
     }
 
     @Test fun matchingPhoneTitlesStayDistinctAfterMaskingAndReordering() {

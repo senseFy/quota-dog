@@ -71,6 +71,7 @@ data class SyncHeaderEntry(
 internal fun DashboardHeader(
     isDesktop: Boolean,
     phoneDashboard: Boolean,
+    showRefreshAll: Boolean,
     refreshAllBusy: Boolean,
     refreshAllEnabled: Boolean,
     onRefreshAll: () -> Unit,
@@ -143,7 +144,7 @@ internal fun DashboardHeader(
                 onSelectReversed = onSelectSortReversed,
             )
         }
-        if (!isDesktop && (refreshAllEnabled || refreshAllBusy)) {
+        if (!isDesktop && showRefreshAll) {
             QdGlassIconButton(
                 onClick = onRefreshAll,
                 modifier = Modifier.semantics { contentDescription = refreshAllLabel },

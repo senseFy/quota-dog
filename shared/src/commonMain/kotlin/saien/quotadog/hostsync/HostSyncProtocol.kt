@@ -1,9 +1,10 @@
 package saien.quotadog.hostsync
 
 import io.ktor.client.HttpClient
-import io.ktor.client.plugins.websocket.webSocketSession
+import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.request.header
 import io.ktor.client.request.post
+import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.url
 import io.ktor.client.statement.bodyAsText
 import io.ktor.websocket.Frame
@@ -69,11 +70,13 @@ internal suspend fun HttpClient.newRoute(): Route {
     check(res.status.value in 200..299)
     return Json.decodeFromString<Route>(res.bodyAsText()).also { require(it.route.isHex(16) && it.token.isHex(32)) }
 }
-internal suspend fun HttpClient.connect(route: String, role: String, token: String? = null) = webSocketSession {
+
+// webSocketSession launches the upgrade in the client scope, outliving a pause or network handover.
+internal suspend fun HttpClient.connect(route: String, role: String, token: String? = null) = prepareRequest {
     require(route.isHex(16) && role in listOf("host", "device", "enroll"))
     url("${RELAY_ORIGIN.replaceFirst("http", "ws")}/v1/$route/$role")
     if (token != null) header("Authorization", "Bearer $token")
-}
+}.body<DefaultClientWebSocketSession>()
 
 internal fun WebSocketSession.emit(frame: Frame) {
     // A dropped TLS record or control invalidates this stream, not the long-lived store observer.

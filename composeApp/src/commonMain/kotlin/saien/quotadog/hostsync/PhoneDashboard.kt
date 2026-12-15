@@ -53,6 +53,7 @@ fun PhoneDashboard(phone: PhoneSync?, onScan: () -> Unit, onOpenImage: () -> Uni
                 label = computerName,
                 refreshLabel = refresh,
                 online = s.online,
+                connecting = s.connecting,
                 cards = s.cards,
                 busyRefs = s.busyRefs,
                 unconfirmedRefs = s.unconfirmed.values.toSet(),
@@ -65,7 +66,7 @@ fun PhoneDashboard(phone: PhoneSync?, onScan: () -> Unit, onOpenImage: () -> Uni
 
     val syncEntry = if (phone != null) {
         val tone = when {
-            s == null || !s.paired -> SyncBadgeTone.Neutral
+            s == null || !s.paired || s.connecting -> SyncBadgeTone.Neutral
             s.note in setOf(PhoneNotice.Paused, PhoneNotice.TicketRejected, PhoneNotice.Revoked, PhoneNotice.UpdateRequired, PhoneNotice.ForgetFailed) ->
                 SyncBadgeTone.Warning
             s.online -> SyncBadgeTone.Online
@@ -73,6 +74,7 @@ fun PhoneDashboard(phone: PhoneSync?, onScan: () -> Unit, onOpenImage: () -> Uni
         }
         val statusText = when {
             s?.paired != true -> stringResource(Res.string.my_computer_hint)
+            s.connecting -> "$computerName · ${stringResource(Res.string.sync_status_connecting)}"
             s.online -> "$computerName · ${stringResource(Res.string.computer_connected)}"
             else -> "$computerName · ${stringResource(Res.string.sync_status_offline)}"
         }
@@ -412,6 +414,7 @@ internal fun PhoneComputerSheet(
 
 private fun PhoneNotice.resource() = when (this) {
     PhoneNotice.Connect -> Res.string.pairing_connect
+    PhoneNotice.Suspended, PhoneNotice.Connecting -> Res.string.sync_status_connecting
     PhoneNotice.Paused -> Res.string.sharing_paused
     PhoneNotice.ForgetFailed -> Res.string.forget_failed
     PhoneNotice.Disconnected -> Res.string.computer_disconnected

@@ -199,6 +199,16 @@ class HostAuthorizationTest {
             a.refresh(cards.getValue(ProviderId.CURSOR).ref); a.state.first { it.note == PhoneNotice.Updated }
             val after = counts()
             assertEquals(baseline + ("cursor-mac" to baseline.getValue("cursor-mac") + 1) + ("codex-phone" to baseline.getValue("codex-phone") + 1), after)
+            val cached = a.state.value.cards
+            a.pause()
+            val suspended = a.state.first { it.note == PhoneNotice.Suspended }
+            assertFalse(suspended.online)
+            assertEquals(cached, suspended.cards)
+            host.state.first { s -> !s.phones.single { it.id == one }.online }
+            a.refresh(cards.getValue(ProviderId.CURSOR).ref)
+            a.useNetwork(1)
+            a.state.first { it.online && it.cards.size == 8 }
+            assertEquals(after, counts(), "Resume replayed a refresh from the suspended session")
             a.useNetwork(null); a.state.first { !it.online }; a.useNetwork(2)
             a.state.first { it.online && it.cards.size == 8 }; assertEquals(after, counts())
             assertEquals(setOf(company.ref, second.ref), b.state.value.cards.map { it.ref }.toSet(), "Relayed a phone-owned source to another phone")

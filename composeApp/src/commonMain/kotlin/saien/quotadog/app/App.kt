@@ -199,6 +199,8 @@ private fun QuotaDogScreen(
     val refreshAll = rows.refreshAllTargets(retryStandalone = phoneDashboard)
     val refreshAllBusy = rows.any { it.busy }
     val refreshAllEnabled = refreshAll.isNotEmpty()
+    val showRefreshAll = refreshAllEnabled || refreshAllBusy ||
+        (phoneDashboard && rows.any { it.refreshTarget(retryStandalone = true) != null })
 
     LaunchedEffect(availableProviders) {
         if (selectedProvider != null && selectedProvider !in availableProviders) {
@@ -257,6 +259,7 @@ private fun QuotaDogScreen(
             DashboardHeader(
                 isDesktop = isDesktop,
                 phoneDashboard = phoneDashboard,
+                showRefreshAll = showRefreshAll,
                 refreshAllBusy = refreshAllBusy,
                 refreshAllEnabled = refreshAllEnabled,
                 onRefreshAll = refreshAllAction,

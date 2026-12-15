@@ -172,6 +172,29 @@ class DashboardSourcesTest {
         assertEquals(emptyList(), standalone.refreshAllTargets()) // Desktop's batch policy stays unchanged.
     }
 
+    @Test fun connectingKeepsOnlyPreviouslyGrantedControlsAndNeverRoutesARefreshToTheCache() {
+        val allowed = card.copy(source = card.source.copy(access = Access.Refresh))
+        val view = card.copy(source = card.source.copy(ref = "view", match = null))
+        val connecting = DashboardPeer("mac", "Mac", "Refresh on computer", false, listOf(allowed, view), emptySet(),
+            { card.match }, { error("Sent a refresh before the new manifest") }, connecting = true)
+        val rows = dashboardAccounts(emptyList(), listOf(connecting))
+        val remote = assertIs<DashboardRefresh.There>(rows.first().refreshTarget())
+        assertFalse(remote.enabled)
+        remote.run { error("Unexpected local refresh") }
+        assertNull(rows.last().refreshTarget())
+        assertTrue(rows.refreshAllTargets().isEmpty())
+
+        val merged = dashboardAccounts(listOf(local), listOf(connecting))
+        assertEquals(listOf(DashboardRefresh.Here(local)), merged.refreshAllTargets())
+        val signedOut = local.copy(authState = AuthState.RequiresRelogin)
+        val pending = dashboardAccounts(listOf(signedOut), listOf(connecting))
+        assertFalse(assertIs<DashboardRefresh.There>(pending.first().refreshTarget()).enabled)
+        assertTrue(pending.refreshAllTargets().isEmpty())
+        val online = peer("other", allowed, tag = card.match)
+        val available = dashboardAccounts(listOf(signedOut), listOf(connecting, online))
+        assertEquals(online, assertIs<DashboardRefresh.There>(available.refreshAllTargets().single()).source.peer)
+    }
+
     @Test fun noGuessFromCachedSnapshotsMissingTagsDuplicateCandidatesOrProviderName() {
         val phone = peer("1", card, tag = card.match)
         for (unproven in listOf(local.copy(snapshot = snapshot.copy(stale = true)), local.copy(snapshot = snapshot.copy(loginTag = null)),

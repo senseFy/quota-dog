@@ -135,7 +135,7 @@ internal fun PhoneAccountRow(
             RowAlert(timeout, QdTone.Warning)
         clockNote != null ->
             RowAlert(clockNote, QdTone.Warning)
-        peer != null && !peer.peer.online ->
+        peer != null && peer.peer.offline ->
             RowAlert(stringResource(Res.string.computer_unavailable), QdTone.Warning)
         else -> null
     }
@@ -143,8 +143,8 @@ internal fun PhoneAccountRow(
     val footerLine: String? = reading?.let { current ->
         val stamp = current.collected.shortTime(now)
         when {
-            peer != null && peer.peer.online -> "${peer.peer.label} · $stamp"
-            peer != null -> "${peer.peer.label} · ${stringResource(Res.string.quota_cached_at, stamp)}"
+            peer != null && peer.peer.offline -> "${peer.peer.label} · ${stringResource(Res.string.quota_cached_at, stamp)}"
+            peer != null -> "${peer.peer.label} · $stamp"
             local?.localObservation?.stale == true -> stringResource(Res.string.quota_cached_at, stamp)
             else -> stringResource(Res.string.quota_updated_at, stamp)
         }
@@ -214,6 +214,8 @@ internal fun PhoneAccountRow(
                     val action = stringResource(Res.string.phone_refresh_action, target.phoneLabel(), row.provider.displayName, title.label)
                     QdRefreshIconButton(
                         busy = row.busy,
+                        enabled = target.enabled,
+                        tint = if (target.enabled) colors.textSecondary else colors.textTertiary,
                         onClick = refresh,
                         contentDescription = action,
                         diameter = 36.dp,
@@ -379,6 +381,8 @@ private fun PhoneAccountDetailSheet(
             if (target != null) {
                 QdRefreshIconButton(
                     busy = row.busy,
+                    enabled = target.enabled,
+                    tint = if (target.enabled) colors.textSecondary else colors.textTertiary,
                     onClick = onRefresh,
                     contentDescription = target.phoneLabel(),
                     diameter = sizing.actionTouch,
@@ -490,7 +494,8 @@ private fun PhoneAccountDetailSheet(
                 }
                 for (source in sources) {
                     val statusParts = buildList {
-                        if (!source.peer.online) add(stringResource(Res.string.quota_status_offline))
+                        if (source.peer.connecting) add(stringResource(Res.string.sync_status_connecting))
+                        if (source.peer.offline) add(stringResource(Res.string.quota_status_offline))
                         if (source.card.access == Access.View) add(stringResource(Res.string.quota_view_only))
                         else if (source.peer.online) add(stringResource(Res.string.quota_status_can_refresh))
                     }.joinToString(" · ")

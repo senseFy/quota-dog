@@ -2,9 +2,12 @@ package saien.quotadog.hostsync
 
 import io.ktor.client.HttpClient
 import io.ktor.websocket.Frame
+import io.ktor.websocket.close
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.io.IOException
 import kotlinx.serialization.Serializable
 import saien.quotadog.AccountKey
@@ -24,7 +27,7 @@ class RelayTicketRejected : IOException()
 }
 
 enum class PhoneNotice {
-    Connect, Paused, ForgetFailed, Disconnected, NetworkRequired, InvalidQr, Verifying, PairingFailed,
+    Connect, Suspended, Connecting, Paused, ForgetFailed, Disconnected, NetworkRequired, InvalidQr, Verifying, PairingFailed,
     TicketRejected, UpdateRequired, LegacyConnected, Compare, Connected, Updated, Denied, Busy, Failed,
     Revoked, Unavailable, PairingUnconfirmed, Refreshing, RefreshUnconfirmed,
 }
@@ -45,7 +48,29 @@ data class PhoneState(
     val clockConflict: Boolean = false,
     // Timed-out request ID → grant ref. Kept only for this session so a late reply can settle it.
     val unconfirmed: Map<String, String> = emptyMap(),
-)
+) {
+    // The first frame after resume can precede the platform's initial path callback.
+    val connecting get() = note == PhoneNotice.Suspended || note == PhoneNotice.Connecting
+}
+
+/** Main-thread lifecycle window. Keep an existing session, never a retry loop or a new connection. */
+internal class PhoneBackgroundHold(private val scope: CoroutineScope, private val state: StateFlow<PhoneState>) {
+    private var timer: Job? = null
+
+    fun start(onTimeout: () -> Unit): Boolean {
+        if (!state.value.online) return false
+        if (timer == null) timer = scope.launch {
+            withTimeoutOrNull(5_000) { state.first { !it.online } }
+            onTimeout()
+        }
+        return true
+    }
+
+    fun cancel() {
+        timer?.cancel()
+        timer = null
+    }
+}
 
 // This device-local record contains only opaque grant refs and permission levels. It is writable
 // independently of the sealed pairing. Neither record alone authorizes a phone-owned source.
@@ -58,13 +83,16 @@ class PhoneSync(
     private var unifiedPolicy: Boolean = false,
     private var deviceNameProvider: (() -> String?)? = null,
     private var labelProvider: ((AccountKey, Boolean) -> String?)? = null,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : AutoCloseable {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher.limitedParallelism(1))
     private var saved = vault.read("host")?.let { syncJson.decodeFromString<SavedHost>(it) }
     private val ui = MutableStateFlow(savedState())
     val state = ui.asStateFlow()
+    private val background = PhoneBackgroundHold(CoroutineScope(scope.coroutineContext + Dispatchers.Main), state)
     private var running: Job? = null
     private var network: Long? = null
+    private var suspended = true
     private var session: SecureChannel? = null
     private var stream: ShareStream? = null
     private var store: QuotaDogStore? = null
@@ -98,6 +126,7 @@ class PhoneSync(
     }
 
     private fun savedState() = PhoneState(paired = saved?.confirmed == true, cards = saved?.cards.orEmpty(),
+        note = if (saved?.confirmed == true) PhoneNotice.Suspended else PhoneNotice.Connect,
         pairId = saved?.pair, peerName = saved?.incoming?.deviceName,
         grants = saved?.outgoing?.permissions(false).orEmpty(), workspaceGrants = saved?.outgoing?.permissions(true).orEmpty(),
         policy = saved?.policy ?: SharePolicy(mode = ShareMode.Off),
@@ -182,19 +211,32 @@ class PhoneSync(
         vault.write("host", host?.let { syncJson.encodeToString(it) }); saved = host
     }
 
-    /** Null means offline or backgrounded. A different default network needs a fresh TLS session,
-     * even if the old TCP connection hasn't noticed that its Wi-Fi path disappeared. */
-    fun useNetwork(handle: Long?) { scope.launch {
-        if (network == handle) return@launch
-        network = handle
-        val old = running; old?.cancelAndJoin()
-        if (running === old) {
+    fun holdInBackground(onTimeout: () -> Unit) = background.start(onTimeout)
+
+    /** Null is a real loss of connectivity. A different default network needs a fresh TLS session. */
+    fun useNetwork(handle: Long?) { changeNetwork(handle, suspendSync = false) }
+
+    fun pause() = changeNetwork(null, suspendSync = true)
+
+    private fun changeNetwork(handle: Long?, suspendSync: Boolean): Job {
+        background.cancel()
+        return scope.launch {
+            if (network == handle && suspended == suspendSync) return@launch
+            network = handle
+            suspended = suspendSync
+            // Revoke the old session's controls immediately, even if closing its socket takes time.
+            if (handle == null) disconnected()
+            else if (ui.value.online) ui.value = savedState().copy(note = PhoneNotice.Connecting)
+
+            val old = running
+            old?.cancelAndJoin()
+            if (running !== old) return@launch
             running = null
-            if (saved != null) disconnected()
-            else if (old != null) ui.value = PhoneState()
-            reconnect() // A newer network or a pause can arrive during cancellation; use the latest.
+            if (saved == null && old != null) ui.value = PhoneState()
+            reconnect() // A newer path or pause can arrive during cancellation. Use the latest.
         }
-    } }
+    }
+
     private suspend fun clearPairing(note: PhoneNotice): Boolean {
         running?.cancelAndJoin(); running = null
         saved?.takeIf { it.outgoing.entries.isNotEmpty() || storagePaused }?.let {
@@ -236,6 +278,7 @@ class PhoneSync(
         val pending = saved ?: return
         if (network == null || running?.isCompleted == false) return
         if (storagePaused && !saveGrants(pending, pending.outgoing)) return
+        ui.value = savedState().copy(note = if (pending.confirmed) PhoneNotice.Connecting else PhoneNotice.PairingUnconfirmed)
         running = scope.launch {
             var wait = 1_000L
             while (isActive) {
@@ -257,6 +300,11 @@ class PhoneSync(
     }
 
     private suspend fun talk(invite: Invite?, host: SavedHost?, connected: () -> Unit = {}): Unit = coroutineScope {
+        // Only the first attempt gets a presentation grace period. A slow handshake can still succeed.
+        val grace = if (ui.value.note == PhoneNotice.Connecting) launch {
+            delay(3_000)
+            disconnected()
+        } else null
         val ws = withTimeout(10_000) { client.connect(invite?.route ?: host!!.route, if (invite == null) "device" else "enroll", host?.token) }
         try {
             SecureChannel(false, identity, invite?.pin ?: host!!.pin) { ws.emit(Frame.Binary(true, it)) }.use { tls ->
@@ -291,6 +339,7 @@ class PhoneSync(
                     if (old.incoming != null) {
                         // A downgraded Mac cannot withdraw the v2 list. Keep the cache and don't
                         // send a v2 request to an endpoint that can't interpret its permissions.
+                        grace?.cancel()
                         ui.value = savedState().copy(note = PhoneNotice.UpdateRequired, legacy = true)
                         receivedManifest = true; return
                     }
@@ -301,6 +350,7 @@ class PhoneSync(
                     val reading = if (prior != null && prior.collectedAt >= (incoming?.reading?.collectedAt ?: Long.MIN_VALUE)) prior else incoming?.reading
                     val card = incoming?.copy(reading = reading)
                     if (!old.confirmed || old.card != card || old.revision != msg.revision) save(old.copy(revision = msg.revision, card = card, confirmed = true))
+                    grace?.cancel()
                     if (!receivedManifest) connected()
                     receivedManifest = true; session = tls
                     ui.value = withGrants(saved!!.cards).copy(paired = true, online = true, legacy = true, note = PhoneNotice.LegacyConnected)
@@ -338,6 +388,7 @@ class PhoneSync(
                                 val next = received.manifest(msg)
                                 if (old.incoming != next || !old.confirmed) save(old.copy(card = null, revision = -1, incoming = next, confirmed = true))
                                 val note = if (!receivedManifest || received.revision != next.revision) PhoneNotice.Connected else ui.value.note
+                                grace?.cancel()
                                 if (!receivedManifest) connected()
                                 receivedManifest = true; link.receivedManifest = true; session = tls
                                 ui.value = withGrants(next.cards).copy(paired = true, online = true, digits = null, note = note, legacy = false,
@@ -388,8 +439,12 @@ class PhoneSync(
             }
         } finally {
             coroutineContext.cancelChildren()
-            session = null; stream = null; legacyPending = null; ws.cancel()
-            disconnected()
+            session = null; stream = null; legacyPending = null
+            // Darwin needs a Close frame to retire the native socket. Cancellation alone can leave it live.
+            withContext(NonCancellable) {
+                withTimeoutOrNull(500) { ws.close(); ws.coroutineContext.job.join() }
+            }
+            ws.cancel()
         }
     }
 
@@ -397,6 +452,8 @@ class PhoneSync(
         val host = saved ?: return
         val note = when {
             storagePaused -> PhoneNotice.Paused
+            ui.value.note in setOf(PhoneNotice.TicketRejected, PhoneNotice.UpdateRequired, PhoneNotice.ForgetFailed) -> ui.value.note
+            suspended && host.confirmed -> PhoneNotice.Suspended
             host.confirmed -> PhoneNotice.Unavailable
             else -> PhoneNotice.PairingUnconfirmed
         }
@@ -406,6 +463,7 @@ class PhoneSync(
     private var legacySequence = 1L
     private var legacyPending: Pair<String, String>? = null // request ID → ref, one outstanding on a v1 host
     fun refresh(ref: String) { scope.launch {
+        if (!ui.value.online || running?.isActive != true) return@launch
         val card = ui.value.cards.find { it.ref == ref && it.access == Access.Refresh } ?: return@launch
         val ch = session ?: return@launch
         val host = saved ?: return@launch
